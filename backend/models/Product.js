@@ -1,5 +1,20 @@
 const mongoose = require('mongoose');
 
+const comboItemSchema = new mongoose.Schema({
+  product: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Product',
+    required: true
+  },
+  name: { type: String, default: '' },
+  quantity: { type: Number, required: true, min: 0 }, // ej: 2 (unidades) o 250 (gramos)
+  mode: {
+    type: String,
+    enum: ['unit', 'weight', 'porcion'],
+    default: 'unit'
+  }
+}, { _id: false });
+
 const productSchema = new mongoose.Schema({
   name: {
     type: String,
@@ -17,6 +32,10 @@ const productSchema = new mongoose.Schema({
     trim: true,
     default: ''
   },
+
+  // === NUEVO: CONFIGURACIÓN DE COMBOS ===
+  isCombo: { type: Boolean, default: false },
+  comboItems: [comboItemSchema],
 
   allowByUnit: { type: Boolean, default: true },
   allowByWeight: { type: Boolean, default: false },
@@ -36,14 +55,12 @@ const productSchema = new mongoose.Schema({
     min: 0
   },
 
-  // === NUEVOS CAMPOS DE COSTOS (COGS) POR MODALIDAD ===
+  // === COSTOS (COGS) POR MODALIDAD ===
   cogsUnit: { type: Number, default: 0, min: 0 },
   cogsHalfDozen: { type: Number, default: 0, min: 0 },
   cogsDozen: { type: Number, default: 0, min: 0 },
   cogsKg: { type: Number, default: 0, min: 0 },
   cogsPorcion: { type: Number, default: 0, min: 0 },
-
-  // Costo base/unitario para retrocompatibilidad
   cogs: {
     type: Number,
     default: 0,

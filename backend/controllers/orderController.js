@@ -6,6 +6,55 @@ const { emitirFacturaC } = require('../services/afipService');
 const { enviarFacturaEmail } = require('../services/emailService');
 const { generateInvoicePDF } = require('../services/pdfService');
 
+// Función auxiliar para descontar stock de un producto individual y disparar alertas
+const deductProductStock = async (product, quantityToDeduct, mode = 'unit') => {
+  if (!product || product.isCombo) return;
+
+  let isLowStock = false;
+  let currentStockVal = 0;
+  let minStockVal = 0;
+  let unitLabel = '';
+
+  if (mode === 'weight' || mode === 'kg') {
+    product.stockGrams = Math.max(0, (product.stockGrams || 0) - quantityToDeduct);
+    product.stock = product.stockGrams;
+
+    if (product.minStockGrams > 0 && product.stockGrams <= product.minStockGrams) {
+      isLowStock = true;
+      currentStockVal = (product.stockGrams / 1000).toFixed(2);
+      minStockVal = (product.minStockGrams / 1000).toFixed(2);
+      unitLabel = 'kg';
+    }
+  } else if (mode === 'porcion') {
+    product.stockPorciones = Math.max(0, (product.stockPorciones || 0) - quantityToDeduct);
+    product.stock = product.stockPorciones;
+
+    if (product.minStockPorciones > 0 && product.stockPorciones <= product.minStockPorciones) {
+      isLowStock = true;
+      currentStockVal = product.stockPorciones;
+      minStockVal = product.minStockPorciones;
+      unitLabel = 'porción/es';
+    }
+  } else {
+    product.stockUnits = Math.max(0, (product.stockUnits || 0) - quantityToDeduct);
+    product.stock = product.stockUnits;
+
+    if (product.minStockUnits > 0 && product.stockUnits <= product.minStockUnits) {
+      isLowStock = true;
+      currentStockVal = product.stockUnits;
+      minStockVal = product.minStockUnits;
+      unitLabel = 'unidades';
+    }
+  }
+
+  if (isLowStock && !product.alertSent) {
+    await sendStockAlert(product.name, currentStockVal, minStockVal, unitLabel);
+    product.alertSent = true;
+  }
+
+  await product.save();
+};
+
 // 1. Crear una nueva orden / venta
 const createOrder = async (req, res) => {
   try {
@@ -89,7 +138,7 @@ const createOrder = async (req, res) => {
       try {
         const afipRes = await emitirFacturaC({
           amount: calculatedTotal,
-          docType: clientDocNum ? (clientDocType || 96) : 99, // 99 = Consumidor Final
+          docType: clientDocNum ? (clientDocType || 96) : 99,
           docNum: clientDocNum || 0,
           clientName: clientName || 'Consumidor Final'
         });
@@ -101,7 +150,6 @@ const createOrder = async (req, res) => {
           ptoVta: afipRes.ptoVta
         };
 
-        // Enviar mail con Resend
         if (clientEmail) {
           enviarFacturaEmail(clientEmail, {
             ...invoiceInfo,
@@ -132,56 +180,31 @@ const createOrder = async (req, res) => {
 
     const createdOrder = await order.save();
 
-    // === DESCUENTO DE STOCK Y VERIFICACIÓN DE ALERTAS ===
+    // === DESCUENTO DE STOCK (SOPORTA PRODUCTOS INDIVIDUALES Y COMBOS) ===
     for (const item of formattedItems) {
       if (!item.product) continue;
 
       const product = await Product.findById(item.product);
       if (!product) continue;
 
-      let isLowStock = false;
-      let currentStockVal = 0;
-      let minStockVal = 0;
-      let unitLabel = '';
-
-      if (item.mode === 'weight' || item.mode === 'kg') {
-        product.stockGrams = Math.max(0, (product.stockGrams || 0) - item.quantity);
-        product.stock = product.stockGrams;
-        
-        if (product.minStockGrams > 0 && product.stockGrams <= product.minStockGrams) {
-          isLowStock = true;
-          currentStockVal = (product.stockGrams / 1000).toFixed(2);
-          minStockVal = (product.minStockGrams / 1000).toFixed(2);
-          unitLabel = 'kg';
+      if (product.isCombo && Array.isArray(product.comboItems) && product.comboItems.length > 0) {
+        // Es un Combo: descontar cada ingrediente proporcionalmente a los combos vendidos
+        for (const comp of product.comboItems) {
+          if (!comp.product) continue;
+          const componentProduct = await Product.findById(comp.product);
+          if (componentProduct) {
+            const totalQtyToDeduct = (parseFloat(comp.quantity) || 0) * item.quantity;
+            await deductProductStock(componentProduct, totalQtyToDeduct, comp.mode || 'unit');
+          }
         }
-      } else if (item.mode === 'porcion') {
-        product.stockPorciones = Math.max(0, (product.stockPorciones || 0) - item.quantity);
-        product.stock = product.stockPorciones;
-
-        if (product.minStockPorciones > 0 && product.stockPorciones <= product.minStockPorciones) {
-          isLowStock = true;
-          currentStockVal = product.stockPorciones;
-          minStockVal = product.minStockPorciones;
-          unitLabel = 'porción/es';
-        }
+        // Incrementar contador de ventas del combo
+        product.salesCount = (product.salesCount || 0) + item.quantity;
+        await product.save();
       } else {
-        product.stockUnits = Math.max(0, (product.stockUnits || 0) - item.quantity);
-        product.stock = product.stockUnits;
-
-        if (product.minStockUnits > 0 && product.stockUnits <= product.minStockUnits) {
-          isLowStock = true;
-          currentStockVal = product.stockUnits;
-          minStockVal = product.minStockUnits;
-          unitLabel = 'unidades';
-        }
+        // Es un producto individual
+        product.salesCount = (product.salesCount || 0) + item.quantity;
+        await deductProductStock(product, item.quantity, item.mode);
       }
-
-      if (isLowStock && !product.alertSent) {
-        await sendStockAlert(product.name, currentStockVal, minStockVal, unitLabel);
-        product.alertSent = true;
-      }
-
-      await product.save();
     }
 
     // === GENERACIÓN DE PDF Y RESPUESTA PARA DASHBOARD ===

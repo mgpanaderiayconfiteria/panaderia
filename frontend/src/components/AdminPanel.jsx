@@ -458,6 +458,7 @@ const AdminPanel = () => {
               <div style={styles.sidebarSection}>
                 {(() => {
                   const lowStockProducts = products.filter((p) => {
+                    if (p.isCombo) return false; // Los combos no llevan stock físico propio
                     if (p.allowByWeight) return (p.stockGrams || p.stock || 0) <= 2000;
                     return (p.stockUnits || p.stock || 0) <= 5;
                   });

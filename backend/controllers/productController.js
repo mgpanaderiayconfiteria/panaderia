@@ -1,10 +1,49 @@
 const Product = require('../models/Product');
 
+// Función auxiliar para calcular el costo real de un combo según sus componentes
+const calculateComboCogs = async (comboItems) => {
+  if (!Array.isArray(comboItems) || comboItems.length === 0) return { totalCogs: 0, populatedItems: [] };
+
+  let totalCogs = 0;
+  const populatedItems = [];
+
+  for (const item of comboItems) {
+    const prodId = item.product || item.productId || item._id;
+    const qty = parseFloat(item.quantity) || 0;
+    const mode = item.mode || 'unit';
+
+    if (!prodId || qty <= 0) continue;
+
+    const compProd = await Product.findById(prodId);
+    if (!compProd) continue;
+
+    let itemCost = 0;
+    if (mode === 'weight') {
+      const costPerKg = parseFloat(compProd.cogsKg) || (parseFloat(compProd.cogs) * 1000) || 0;
+      itemCost = (costPerKg / 1000) * qty; // qty en gramos
+    } else if (mode === 'porcion') {
+      const costPorcion = parseFloat(compProd.cogsPorcion) || parseFloat(compProd.cogs) || 0;
+      itemCost = costPorcion * qty;
+    } else {
+      const costUnit = parseFloat(compProd.cogsUnit) || parseFloat(compProd.cogs) || 0;
+      itemCost = costUnit * qty;
+    }
+
+    totalCogs += itemCost;
+    populatedItems.push({
+      product: compProd._id,
+      name: compProd.name,
+      quantity: qty,
+      mode
+    });
+  }
+
+  return { totalCogs: Number(totalCogs.toFixed(2)), populatedItems };
+};
+
 exports.getProducts = async (req, res) => {
-  console.log('🔍 [PRODUCTOS] Consultando catálogo completo...');
   try {
     const products = await Product.find().sort({ createdAt: -1 });
-    console.log(`✅ [PRODUCTOS] Se encontraron ${products.length} productos.`);
     res.status(200).json(products);
   } catch (error) {
     console.error('❌ [PRODUCTOS ERROR] Error en getProducts:', error.message);
@@ -13,14 +52,13 @@ exports.getProducts = async (req, res) => {
 };
 
 exports.createProduct = async (req, res) => {
-  const logData = { ...req.body, image: req.body.image ? '[BASE64_IMAGE]' : '' };
-  console.log('📝 [PRODUCTOS] Intentando crear producto con datos:', JSON.stringify(logData));
-
   try {
     const {
       name,
       category,
       subcategory,
+      isCombo,
+      comboItems,
       allowByUnit,
       allowByWeight,
       allowByPorcion,
@@ -45,78 +83,89 @@ exports.createProduct = async (req, res) => {
       image
     } = req.body;
 
-    // Parseo de precios de venta
     const parsedPriceUnit = parseFloat(priceUnit || 0);
     const parsedPriceHalfDozen = parseFloat(priceHalfDozen || 0);
     const parsedPriceDozen = parseFloat(priceDozen || 0);
     const parsedPriceKg = parseFloat(priceKg || 0);
     const parsedPricePorcion = parseFloat(pricePorcion || 0);
 
-    // Parseo de costos (COGS)
     let parsedCogsUnit = parseFloat(cogsUnit || 0);
     let parsedCogsHalfDozen = parseFloat(cogsHalfDozen || 0);
     let parsedCogsDozen = parseFloat(cogsDozen || 0);
     let parsedCogsKg = parseFloat(cogsKg || 0);
     let parsedCogsPorcion = parseFloat(cogsPorcion || 0);
 
-    if (!parsedCogsUnit) {
-      if (parsedCogsDozen > 0) parsedCogsUnit = parsedCogsDozen / 12;
-      else if (parsedCogsHalfDozen > 0) parsedCogsUnit = parsedCogsHalfDozen / 6;
-      else if (cogs) parsedCogsUnit = parseFloat(cogs);
+    let finalComboItems = [];
+    let mainCogs = 0;
+
+    if (isCombo) {
+      const { totalCogs, populatedItems } = await calculateComboCogs(comboItems);
+      finalComboItems = populatedItems;
+      parsedCogsUnit = totalCogs;
+      mainCogs = totalCogs;
+    } else {
+      if (!parsedCogsUnit) {
+        if (parsedCogsDozen > 0) parsedCogsUnit = parsedCogsDozen / 12;
+        else if (parsedCogsHalfDozen > 0) parsedCogsUnit = parsedCogsHalfDozen / 6;
+        else if (cogs) parsedCogsUnit = parseFloat(cogs);
+      }
+      mainCogs = parsedCogsUnit || (parsedCogsKg ? parsedCogsKg / 1000 : 0) || parsedCogsPorcion || parseFloat(cogs || 0);
     }
 
-    const mainCogs = parsedCogsUnit || (parsedCogsKg ? parsedCogsKg / 1000 : 0) || parsedCogsPorcion || parseFloat(cogs || 0);
     const mainPrice = parsedPriceUnit || parsedPriceHalfDozen || parsedPriceDozen || parsedPriceKg || parsedPricePorcion || 0;
 
     let primaryStock = 0;
     let primaryStockUnit = 'un';
 
-    if (allowByUnit) {
-      primaryStock = parseFloat(stockUnits || 0);
-      primaryStockUnit = 'un';
-    } else if (allowByWeight) {
-      primaryStock = parseFloat(stockGrams || 0);
-      primaryStockUnit = 'gr';
-    } else if (allowByPorcion) {
-      primaryStock = parseFloat(stockPorciones || 0);
-      primaryStockUnit = 'porcion';
+    if (!isCombo) {
+      if (allowByUnit) {
+        primaryStock = parseFloat(stockUnits || 0);
+        primaryStockUnit = 'un';
+      } else if (allowByWeight) {
+        primaryStock = parseFloat(stockGrams || 0);
+        primaryStockUnit = 'gr';
+      } else if (allowByPorcion) {
+        primaryStock = parseFloat(stockPorciones || 0);
+        primaryStockUnit = 'porcion';
+      }
     }
 
     const newProduct = new Product({
       name,
-      category: category?.trim() || 'General',
+      category: isCombo ? (category?.trim() || 'Combos') : (category?.trim() || 'General'),
       subcategory: subcategory?.trim() || '',
-      allowByUnit: Boolean(allowByUnit),
-      allowByWeight: Boolean(allowByWeight),
-      allowByPorcion: Boolean(allowByPorcion),
-      allowByAmount: Boolean(allowByAmount),
+      isCombo: Boolean(isCombo),
+      comboItems: finalComboItems,
+      allowByUnit: isCombo ? true : Boolean(allowByUnit),
+      allowByWeight: isCombo ? false : Boolean(allowByWeight),
+      allowByPorcion: isCombo ? false : Boolean(allowByPorcion),
+      allowByAmount: isCombo ? false : Boolean(allowByAmount),
       priceUnit: parsedPriceUnit,
-      priceHalfDozen: parsedPriceHalfDozen,
-      priceDozen: parsedPriceDozen,
-      priceKg: parsedPriceKg,
-      pricePorcion: parsedPricePorcion,
+      priceHalfDozen: isCombo ? 0 : parsedPriceHalfDozen,
+      priceDozen: isCombo ? 0 : parsedPriceDozen,
+      priceKg: isCombo ? 0 : parsedPriceKg,
+      pricePorcion: isCombo ? 0 : parsedPricePorcion,
       price: mainPrice,
       cogsUnit: parsedCogsUnit,
-      cogsHalfDozen: parsedCogsHalfDozen,
-      cogsDozen: parsedCogsDozen,
-      cogsKg: parsedCogsKg,
-      cogsPorcion: parsedCogsPorcion,
+      cogsHalfDozen: isCombo ? 0 : parsedCogsHalfDozen,
+      cogsDozen: isCombo ? 0 : parsedCogsDozen,
+      cogsKg: isCombo ? 0 : parsedCogsKg,
+      cogsPorcion: isCombo ? 0 : parsedCogsPorcion,
       cogs: mainCogs,
-      stockUnits: parseFloat(stockUnits || 0),
-      stockGrams: parseFloat(stockGrams || 0),
-      stockPorciones: parseFloat(stockPorciones || 0),
-      minStockUnits: parseFloat(minStockUnits || 0),
-      minStockGrams: parseFloat(minStockGrams || 0),
-      minStockPorciones: parseFloat(minStockPorciones || 0),
-      stock: primaryStock,
+      stockUnits: isCombo ? 9999 : parseFloat(stockUnits || 0),
+      stockGrams: isCombo ? 0 : parseFloat(stockGrams || 0),
+      stockPorciones: isCombo ? 0 : parseFloat(stockPorciones || 0),
+      minStockUnits: isCombo ? 0 : parseFloat(minStockUnits || 0),
+      minStockGrams: isCombo ? 0 : parseFloat(minStockGrams || 0),
+      minStockPorciones: isCombo ? 0 : parseFloat(minStockPorciones || 0),
+      stock: isCombo ? 9999 : primaryStock,
       stockUnit: primaryStockUnit,
-      sellType: allowByWeight ? 'peso' : allowByPorcion ? 'porcion' : 'unidad',
+      sellType: isCombo ? 'unidad' : (allowByWeight ? 'peso' : allowByPorcion ? 'porcion' : 'unidad'),
       unit: primaryStockUnit,
       image: image || ''
     });
 
     const savedProduct = await newProduct.save();
-    console.log('✅ [PRODUCTOS] Producto creado exitosamente con ID:', savedProduct._id);
     res.status(201).json(savedProduct);
   } catch (error) {
     console.error('❌ [PRODUCTOS ERROR] Error en createProduct:', error.message);
@@ -126,11 +175,12 @@ exports.createProduct = async (req, res) => {
 
 exports.updateProduct = async (req, res) => {
   const { id } = req.params;
-  console.log(`✏️ [PRODUCTOS] Intentando actualizar producto ID: ${id}`);
   try {
     const {
       category,
       subcategory,
+      isCombo,
+      comboItems,
       priceUnit,
       priceHalfDozen,
       priceDozen,
@@ -165,17 +215,38 @@ exports.updateProduct = async (req, res) => {
     let parsedCogsKg = parseFloat(cogsKg || 0);
     let parsedCogsPorcion = parseFloat(cogsPorcion || 0);
 
-    if (!parsedCogsUnit) {
-      if (parsedCogsDozen > 0) parsedCogsUnit = parsedCogsDozen / 12;
-      else if (parsedCogsHalfDozen > 0) parsedCogsUnit = parsedCogsHalfDozen / 6;
-      else if (cogs) parsedCogsUnit = parseFloat(cogs);
-    }
-
-    const mainCogs = parsedCogsUnit || (parsedCogsKg ? parsedCogsKg / 1000 : 0) || parsedCogsPorcion || parseFloat(cogs || 0);
-
     const updateData = { ...req.body };
     if (category) updateData.category = category.trim();
     if (subcategory !== undefined) updateData.subcategory = subcategory.trim();
+
+    if (isCombo) {
+      const { totalCogs, populatedItems } = await calculateComboCogs(comboItems);
+      updateData.isCombo = true;
+      updateData.comboItems = populatedItems;
+      updateData.cogsUnit = totalCogs;
+      updateData.cogs = totalCogs;
+      updateData.allowByUnit = true;
+      updateData.allowByWeight = false;
+      updateData.allowByPorcion = false;
+      updateData.allowByAmount = false;
+      updateData.stockUnits = 9999;
+      updateData.stock = 9999;
+    } else {
+      updateData.isCombo = false;
+      updateData.comboItems = [];
+      if (!parsedCogsUnit) {
+        if (parsedCogsDozen > 0) parsedCogsUnit = parsedCogsDozen / 12;
+        else if (parsedCogsHalfDozen > 0) parsedCogsUnit = parsedCogsHalfDozen / 6;
+        else if (cogs) parsedCogsUnit = parseFloat(cogs);
+      }
+      const mainCogs = parsedCogsUnit || (parsedCogsKg ? parsedCogsKg / 1000 : 0) || parsedCogsPorcion || parseFloat(cogs || 0);
+      updateData.cogsUnit = parsedCogsUnit;
+      updateData.cogsHalfDozen = parsedCogsHalfDozen;
+      updateData.cogsDozen = parsedCogsDozen;
+      updateData.cogsKg = parsedCogsKg;
+      updateData.cogsPorcion = parsedCogsPorcion;
+      updateData.cogs = mainCogs;
+    }
 
     updateData.priceUnit = parsedPriceUnit;
     updateData.priceHalfDozen = parsedPriceHalfDozen;
@@ -184,46 +255,40 @@ exports.updateProduct = async (req, res) => {
     updateData.pricePorcion = parsedPricePorcion;
     updateData.price = parsedPriceUnit || parsedPriceHalfDozen || parsedPriceDozen || parsedPriceKg || parsedPricePorcion || req.body.price || 0;
 
-    updateData.cogsUnit = parsedCogsUnit;
-    updateData.cogsHalfDozen = parsedCogsHalfDozen;
-    updateData.cogsDozen = parsedCogsDozen;
-    updateData.cogsKg = parsedCogsKg;
-    updateData.cogsPorcion = parsedCogsPorcion;
-    updateData.cogs = mainCogs;
+    if (!isCombo) {
+      if (minStockUnits !== undefined) updateData.minStockUnits = parseFloat(minStockUnits || 0);
+      if (minStockGrams !== undefined) updateData.minStockGrams = parseFloat(minStockGrams || 0);
+      if (minStockPorciones !== undefined) updateData.minStockPorciones = parseFloat(minStockPorciones || 0);
 
-    if (minStockUnits !== undefined) updateData.minStockUnits = parseFloat(minStockUnits || 0);
-    if (minStockGrams !== undefined) updateData.minStockGrams = parseFloat(minStockGrams || 0);
-    if (minStockPorciones !== undefined) updateData.minStockPorciones = parseFloat(minStockPorciones || 0);
+      const currentProd = await Product.findById(id);
+      if (currentProd) {
+        const nextStockUnits = stockUnits !== undefined ? parseFloat(stockUnits) : currentProd.stockUnits;
+        const nextStockGrams = stockGrams !== undefined ? parseFloat(stockGrams) : currentProd.stockGrams;
+        const nextStockPorciones = stockPorciones !== undefined ? parseFloat(stockPorciones) : currentProd.stockPorciones;
 
-    // Evaluar la re-activación de la alerta si el stock se repuso por encima del mínimo
-    const currentProd = await Product.findById(id);
-    if (currentProd) {
-      const nextStockUnits = stockUnits !== undefined ? parseFloat(stockUnits) : currentProd.stockUnits;
-      const nextStockGrams = stockGrams !== undefined ? parseFloat(stockGrams) : currentProd.stockGrams;
-      const nextStockPorciones = stockPorciones !== undefined ? parseFloat(stockPorciones) : currentProd.stockPorciones;
+        const nextMinUnits = minStockUnits !== undefined ? parseFloat(minStockUnits) : currentProd.minStockUnits;
+        const nextMinGrams = minStockGrams !== undefined ? parseFloat(minStockGrams) : currentProd.minStockGrams;
+        const nextMinPorciones = minStockPorciones !== undefined ? parseFloat(minStockPorciones) : currentProd.minStockPorciones;
 
-      const nextMinUnits = minStockUnits !== undefined ? parseFloat(minStockUnits) : currentProd.minStockUnits;
-      const nextMinGrams = minStockGrams !== undefined ? parseFloat(minStockGrams) : currentProd.minStockGrams;
-      const nextMinPorciones = minStockPorciones !== undefined ? parseFloat(minStockPorciones) : currentProd.minStockPorciones;
-
-      if (
-        (currentProd.allowByUnit && nextMinUnits > 0 && nextStockUnits > nextMinUnits) ||
-        (currentProd.allowByWeight && nextMinGrams > 0 && nextStockGrams > nextMinGrams) ||
-        (currentProd.allowByPorcion && nextMinPorciones > 0 && nextStockPorciones > nextMinPorciones)
-      ) {
-        updateData.alertSent = false;
+        if (
+          (currentProd.allowByUnit && nextMinUnits > 0 && nextStockUnits > nextMinUnits) ||
+          (currentProd.allowByWeight && nextMinGrams > 0 && nextStockGrams > nextMinGrams) ||
+          (currentProd.allowByPorcion && nextMinPorciones > 0 && nextStockPorciones > nextMinPorciones)
+        ) {
+          updateData.alertSent = false;
+        }
       }
-    }
 
-    if (allowByUnit) {
-      updateData.stock = parseFloat(stockUnits || 0);
-      updateData.stockUnit = 'un';
-    } else if (allowByWeight) {
-      updateData.stock = parseFloat(stockGrams || 0);
-      updateData.stockUnit = 'gr';
-    } else if (allowByPorcion) {
-      updateData.stock = parseFloat(stockPorciones || 0);
-      updateData.stockUnit = 'porcion';
+      if (allowByUnit) {
+        updateData.stock = parseFloat(stockUnits || 0);
+        updateData.stockUnit = 'un';
+      } else if (allowByWeight) {
+        updateData.stock = parseFloat(stockGrams || 0);
+        updateData.stockUnit = 'gr';
+      } else if (allowByPorcion) {
+        updateData.stock = parseFloat(stockPorciones || 0);
+        updateData.stockUnit = 'porcion';
+      }
     }
 
     const updatedProduct = await Product.findByIdAndUpdate(
@@ -233,11 +298,9 @@ exports.updateProduct = async (req, res) => {
     );
 
     if (!updatedProduct) {
-      console.warn(`⚠️ [PRODUCTOS] No se encontró el producto con ID: ${id}`);
       return res.status(404).json({ message: 'Producto no encontrado' });
     }
 
-    console.log(`✅ [PRODUCTOS] Producto ID: ${id} actualizado correctamente.`);
     res.status(200).json(updatedProduct);
   } catch (error) {
     console.error(`❌ [PRODUCTOS ERROR] Error al actualizar ID ${id}:`, error.message);
@@ -247,16 +310,11 @@ exports.updateProduct = async (req, res) => {
 
 exports.deleteProduct = async (req, res) => {
   const { id } = req.params;
-  console.log(`🗑️ [PRODUCTOS] Intentando eliminar producto ID: ${id}`);
   try {
     const deletedProduct = await Product.findByIdAndDelete(id);
-
     if (!deletedProduct) {
-      console.warn(`⚠️ [PRODUCTOS] No se encontró producto para eliminar con ID: ${id}`);
       return res.status(404).json({ message: 'Producto no encontrado' });
     }
-
-    console.log(`✅ [PRODUCTOS] Producto ID: ${id} eliminado correctamente.`);
     res.status(200).json({ message: 'Producto eliminado correctamente', id });
   } catch (error) {
     console.error(`❌ [PRODUCTOS ERROR] Error al eliminar ID ${id}:`, error.message);

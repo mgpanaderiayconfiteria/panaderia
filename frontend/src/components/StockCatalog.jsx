@@ -5,19 +5,23 @@ const StockCatalog = () => {
   const { products } = useContext(ProductContext);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('Todas');
-  const [stockFilter, setStockFilter] = useState('todos'); // 'todos', 'disponibles', 'bajo', 'agotado'
+  const [stockFilter, setStockFilter] = useState('todos');
 
-  const categories = ['Todas', 'Panadería', 'Facturería', 'Repostería', 'Cafetería', 'Especialidades'];
+  const categories = useMemo(() => {
+    const uniqueCats = Array.from(new Set(products.map((p) => p.category).filter(Boolean)));
+    return ['Todas', ...uniqueCats];
+  }, [products]);
 
   const filteredProducts = useMemo(() => {
     return products.filter((product) => {
-      // Filtro por texto
       const matchesSearch = product.name.toLowerCase().includes(searchTerm.toLowerCase());
-
-      // Filtro por categoría
       const matchesCategory = selectedCategory === 'Todas' || product.category === selectedCategory;
 
-      // Determinación de estado de stock consolidado
+      if (product.isCombo) {
+        if (stockFilter === 'bajo' || stockFilter === 'agotado') return false;
+        return matchesSearch && matchesCategory;
+      }
+
       const totalUnits = product.stockUnits || 0;
       const totalGrams = product.stockGrams || 0;
       const totalPorciones = product.stockPorciones || 0;
@@ -43,7 +47,6 @@ const StockCatalog = () => {
 
   return (
     <div style={styles.container}>
-      {/* Header y Filtros Rápidos */}
       <div style={styles.headerCard}>
         <div style={styles.headerTitleRow}>
           <h2 style={styles.title}>CATÁLOGO DE STOCK Y PRODUCTOS</h2>
@@ -82,7 +85,6 @@ const StockCatalog = () => {
         </div>
       </div>
 
-      {/* Grid de Tarjetas de Productos */}
       {filteredProducts.length === 0 ? (
         <div style={styles.emptyState}>
           <p>No se encontraron productos con los criterios seleccionados.</p>
@@ -91,22 +93,18 @@ const StockCatalog = () => {
         <div style={styles.grid}>
           {filteredProducts.map((p) => {
             const prodId = p._id || p.id;
-            
-            // Verificaciones de disponibilidad
             const hasUnitStock = p.allowByUnit && (p.stockUnits > 0);
             const hasWeightStock = p.allowByWeight && (p.stockGrams > 0);
             const hasPorcionStock = p.allowByPorcion && (p.stockPorciones > 0);
-            const isOutOfStock = !hasUnitStock && !hasWeightStock && !hasPorcionStock && (p.stock <= 0);
+            const isOutOfStock = !p.isCombo && !hasUnitStock && !hasWeightStock && !hasPorcionStock && (p.stock <= 0);
 
             return (
               <div key={prodId} style={{ ...styles.card, opacity: isOutOfStock ? 0.65 : 1 }}>
-                
-                {/* Cabecera del producto / Imagen */}
                 <div style={styles.cardHeader}>
                   {p.image ? (
                     <img src={p.image} alt={p.name} style={styles.productImg} />
                   ) : (
-                    <div style={styles.noImg}>Sin foto</div>
+                    <div style={styles.noImg}>{p.isCombo ? '🎁' : 'Sin foto'}</div>
                   )}
                   <div style={styles.titleContainer}>
                     <span style={styles.categoryBadge}>{p.category || 'Panadería'}</span>
@@ -114,9 +112,12 @@ const StockCatalog = () => {
                   </div>
                 </div>
 
-                {/* Badge de Estado general de Stock */}
                 <div style={styles.statusRow}>
-                  {isOutOfStock ? (
+                  {p.isCombo ? (
+                    <span style={{ ...styles.stockStatusBadge, backgroundColor: '#faf5ff', color: '#6b21a8', border: '1px solid #d8b4fe' }}>
+                      🎁 COMBO PROMOCIONAL
+                    </span>
+                  ) : isOutOfStock ? (
                     <span style={{ ...styles.stockStatusBadge, backgroundColor: '#fef2f2', color: '#991b1b', border: '1px solid #fecaca' }}>
                       ❌ AGOTADO
                     </span>
@@ -127,74 +128,79 @@ const StockCatalog = () => {
                   )}
                 </div>
 
-                {/* Sección de Modalidades de Venta y Precios */}
                 <div style={styles.sectionBox}>
                   <span style={styles.sectionTitle}>PRECIOS Y MODALIDADES</span>
                   <div style={styles.priceList}>
-                    {p.allowByUnit && (
+                    {p.isCombo ? (
                       <div style={styles.priceItem}>
-                        <span>Unidad:</span>
+                        <span>Precio Combo:</span>
                         <strong>${parseFloat(p.priceUnit || p.price || 0).toFixed(2)}</strong>
                       </div>
-                    )}
-                    {p.allowByWeight && (
-                      <div style={styles.priceItem}>
-                        <span>Kilo (1000g):</span>
-                        <strong>${parseFloat(p.priceKg || 0).toFixed(2)}</strong>
-                      </div>
-                    )}
-                    {p.allowByPorcion && (
-                      <div style={styles.priceItem}>
-                        <span>Porción:</span>
-                        <strong>${parseFloat(p.pricePorcion || 0).toFixed(2)}</strong>
-                      </div>
-                    )}
-                    {p.allowByAmount && (
-                      <div style={styles.priceItem}>
-                        <span>Monto Libre:</span>
-                        <strong>Habilitado</strong>
-                      </div>
+                    ) : (
+                      <>
+                        {p.allowByUnit && (
+                          <div style={styles.priceItem}>
+                            <span>Unidad:</span>
+                            <strong>${parseFloat(p.priceUnit || p.price || 0).toFixed(2)}</strong>
+                          </div>
+                        )}
+                        {p.allowByWeight && (
+                          <div style={styles.priceItem}>
+                            <span>Kilo (1000g):</span>
+                            <strong>${parseFloat(p.priceKg || 0).toFixed(2)}</strong>
+                          </div>
+                        )}
+                        {p.allowByPorcion && (
+                          <div style={styles.priceItem}>
+                            <span>Porción:</span>
+                            <strong>${parseFloat(p.pricePorcion || 0).toFixed(2)}</strong>
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
 
-                {/* Sección de Detalle de Stock disponible en Caja */}
                 <div style={{ ...styles.sectionBox, backgroundColor: '#f8fafc' }}>
-                  <span style={styles.sectionTitle}>STOCK DISPONIBLE</span>
+                  <span style={styles.sectionTitle}>{p.isCombo ? 'COMPOSICIÓN DEL KIT' : 'STOCK DISPONIBLE'}</span>
                   <div style={styles.stockList}>
-                    {p.allowByUnit && (
-                      <div style={styles.stockItem}>
-                        <span>Unidades:</span>
-                        <strong style={{ color: (p.stockUnits || 0) <= 5 ? '#dc2626' : '#0f172a' }}>
-                          {p.stockUnits || 0} un
-                        </strong>
-                      </div>
-                    )}
-                    {p.allowByWeight && (
-                      <div style={styles.stockItem}>
-                        <span>Peso:</span>
-                        <strong style={{ color: (p.stockGrams || 0) <= 2000 ? '#dc2626' : '#0f172a' }}>
-                          {p.stockGrams || 0} gr ({((p.stockGrams || 0) / 1000).toFixed(2)} kg)
-                        </strong>
-                      </div>
-                    )}
-                    {p.allowByPorcion && (
-                      <div style={styles.stockItem}>
-                        <span>Porciones:</span>
-                        <strong style={{ color: (p.stockPorciones || 0) <= 2 ? '#dc2626' : '#0f172a' }}>
-                          {p.stockPorciones || 0} porc
-                        </strong>
-                      </div>
-                    )}
-                    {!p.allowByUnit && !p.allowByWeight && !p.allowByPorcion && (
-                      <div style={styles.stockItem}>
-                        <span>Stock General:</span>
-                        <strong>{p.stock || 0} {p.stockUnit || 'un'}</strong>
-                      </div>
+                    {p.isCombo && Array.isArray(p.comboItems) ? (
+                      p.comboItems.map((comp, idx) => (
+                        <div key={idx} style={styles.stockItem}>
+                          <span>• {comp.name}:</span>
+                          <strong>{comp.quantity} {comp.mode === 'weight' ? 'gr' : comp.mode === 'porcion' ? 'porc' : 'un'}</strong>
+                        </div>
+                      ))
+                    ) : (
+                      <>
+                        {p.allowByUnit && (
+                          <div style={styles.stockItem}>
+                            <span>Unidades:</span>
+                            <strong style={{ color: (p.stockUnits || 0) <= 5 ? '#dc2626' : '#0f172a' }}>
+                              {p.stockUnits || 0} un
+                            </strong>
+                          </div>
+                        )}
+                        {p.allowByWeight && (
+                          <div style={styles.stockItem}>
+                            <span>Peso:</span>
+                            <strong style={{ color: (p.stockGrams || 0) <= 2000 ? '#dc2626' : '#0f172a' }}>
+                              {p.stockGrams || 0} gr ({((p.stockGrams || 0) / 1000).toFixed(2)} kg)
+                            </strong>
+                          </div>
+                        )}
+                        {p.allowByPorcion && (
+                          <div style={styles.stockItem}>
+                            <span>Porciones:</span>
+                            <strong style={{ color: (p.stockPorciones || 0) <= 2 ? '#dc2626' : '#0f172a' }}>
+                              {p.stockPorciones || 0} porc
+                            </strong>
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
-
               </div>
             );
           })}
@@ -218,7 +224,7 @@ const styles = {
   card: { backgroundColor: '#fff', borderRadius: '8px', border: '1px solid #e2e8f0', padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px', boxShadow: '0 1px 3px rgba(0,0,0,0.03)' },
   cardHeader: { display: 'flex', gap: '12px', alignItems: 'center' },
   productImg: { width: '52px', height: '52px', borderRadius: '6px', objectFit: 'cover' },
-  noImg: { width: '52px', height: '52px', borderRadius: '6px', backgroundColor: '#f1f5f9', color: '#94a3b8', fontSize: '0.65rem', display: 'flex', alignItems: 'center', justifyContent: 'center' },
+  noImg: { width: '52px', height: '52px', borderRadius: '6px', backgroundColor: '#f1f5f9', color: '#94a3b8', fontSize: '1.2rem', display: 'flex', alignItems: 'center', justifyContent: 'center' },
   titleContainer: { display: 'flex', flexDirection: 'column', gap: '2px', flex: 1 },
   categoryBadge: { fontSize: '0.65rem', fontWeight: 'bold', color: '#64748b', textTransform: 'uppercase' },
   productName: { fontSize: '0.95rem', fontWeight: 'bold', color: '#0f172a', margin: 0, lineHeight: '1.2' },

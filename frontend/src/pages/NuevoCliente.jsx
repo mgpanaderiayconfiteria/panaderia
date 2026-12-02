@@ -10,7 +10,6 @@ const NuevoCliente = () => {
   const { addSale, isCashDiscountActive } = useContext(SaleContext);
   const { user } = useContext(AuthContext);
 
-  // Extracción dinámica de categorías de los productos cargados
   const categories = useMemo(() => {
     const uniqueCats = Array.from(new Set(products.map((p) => p.category).filter(Boolean)));
     return uniqueCats.length > 0 ? uniqueCats : ['General'];
@@ -31,12 +30,9 @@ const NuevoCliente = () => {
   const [digitalGiven, setDigitalGiven] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Campos opcionales para Email
   const [clientEmail, setClientEmail] = useState('');
   const [clientDocNum, setClientDocNum] = useState('');
   const [clientName, setClientName] = useState('');
-
-  // Estado para el modal de éxito con opciones de envío
   const [completedSaleData, setCompletedSaleData] = useState(null);
 
   useEffect(() => {
@@ -45,7 +41,6 @@ const NuevoCliente = () => {
     }
   }, [categories, activeCategory]);
 
-  // Subcategorías dinámicas filtradas por la categoría seleccionada
   const subcategories = useMemo(() => {
     const subCats = products
       .filter((p) => (p.category || 'General') === activeCategory && p.subcategory)
@@ -57,7 +52,6 @@ const NuevoCliente = () => {
     setActiveSubcategory('Todas');
   }, [activeCategory]);
 
-  // Productos filtrados según Categoría y Subcategoría
   const categoryProducts = useMemo(() => {
     return products.filter((p) => {
       const matchCat = (p.category || 'General') === activeCategory;
@@ -68,6 +62,12 @@ const NuevoCliente = () => {
 
   const handleSelectProduct = (product) => {
     setSelectedProduct(product);
+    if (product.isCombo) {
+      setSellMode('unit');
+      setQuantity('1');
+      return;
+    }
+
     if (product.allowByWeight) setSellMode('weight');
     else if (product.allowByUnit) setSellMode('unit');
     else if (product.allowByPorcion || product.allowByPortion) setSellMode('portion');
@@ -82,8 +82,10 @@ const NuevoCliente = () => {
     if (val <= 0) return 0;
     const basePrice = parseFloat(selectedProduct.priceKg || selectedProduct.price || selectedProduct.priceUnit || 0);
 
-    if (sellMode === 'unit') {
+    if (selectedProduct.isCombo || sellMode === 'unit') {
       const unitPrice = parseFloat(selectedProduct.priceUnit || selectedProduct.price || basePrice);
+      if (selectedProduct.isCombo) return val * unitPrice;
+
       const priceHalf = parseFloat(selectedProduct.priceHalfDozen || 0);
       const priceDozen = parseFloat(selectedProduct.priceDozen || 0);
 
@@ -103,12 +105,16 @@ const NuevoCliente = () => {
     if (!selectedProduct || calculatedSubtotal <= 0) return;
     let detailLabel = '';
     let finalQty = parseFloat(quantity);
-    let finalMode = sellMode;
+    let finalMode = selectedProduct.isCombo ? 'unit' : sellMode;
     let calculatedPrice = 0;
 
     const basePriceKg = parseFloat(selectedProduct.priceKg || selectedProduct.price || 0);
 
-    if (sellMode === 'unit') {
+    if (selectedProduct.isCombo) {
+      const unitPrice = parseFloat(selectedProduct.priceUnit || selectedProduct.price || 0);
+      detailLabel = `${finalQty} ${finalQty === 1 ? 'Combo' : 'Combos'}`;
+      calculatedPrice = unitPrice;
+    } else if (sellMode === 'unit') {
       const val = parseFloat(quantity);
       const unitPrice = parseFloat(selectedProduct.priceUnit || selectedProduct.price || basePriceKg);
       const priceHalf = parseFloat(selectedProduct.priceHalfDozen || 0);
@@ -134,7 +140,6 @@ const NuevoCliente = () => {
       calculatedPrice = parseFloat(selectedProduct.pricePorcion || selectedProduct.pricePortion || selectedProduct.price || 0);
     } else if (sellMode === 'amount') {
       const amountVal = parseFloat(quantity); 
-      
       if (basePriceKg > 0) {
         finalQty = Math.round((amountVal / basePriceKg) * 1000);
         finalMode = 'weight';
@@ -153,6 +158,7 @@ const NuevoCliente = () => {
       name: selectedProduct.name,
       category: selectedProduct.category || 'General',
       subcategory: selectedProduct.subcategory || '',
+      isCombo: Boolean(selectedProduct.isCombo),
       mode: finalMode,
       quantity: finalQty,
       quantityVal: finalQty,
@@ -424,12 +430,12 @@ const NuevoCliente = () => {
                 onClick={() => setActiveCategory(cat)}
                 style={{
                   ...styles.categoryTab,
-                  backgroundColor: activeCategory === cat ? '#dc2626' : '#ffffff',
+                  backgroundColor: activeCategory === cat ? (cat.toLowerCase() === 'combos' ? '#7e22ce' : '#dc2626') : '#ffffff',
                   color: activeCategory === cat ? '#ffffff' : '#374151',
-                  border: activeCategory === cat ? '2px solid #dc2626' : '1px solid #d1d5db'
+                  border: activeCategory === cat ? (cat.toLowerCase() === 'combos' ? '2px solid #7e22ce' : '2px solid #dc2626') : '1px solid #d1d5db'
                 }}
               >
-                {cat}
+                {cat.toLowerCase() === 'combos' ? `🎁 ${cat}` : cat}
               </button>
             ))}
           </div>
@@ -457,10 +463,29 @@ const NuevoCliente = () => {
             {categoryProducts.map((p) => {
               const prodId = p._id || p.id;
               return (
-                <div key={prodId} onClick={() => handleSelectProduct(p)} className="product-card-item" style={styles.productCard}>
-                  {p.image ? <img src={p.image} alt={p.name} style={styles.cardImg} /> : <div style={styles.noCardImg}>🥐</div>}
+                <div
+                  key={prodId}
+                  onClick={() => handleSelectProduct(p)}
+                  className="product-card-item"
+                  style={{
+                    ...styles.productCard,
+                    border: p.isCombo ? '2px solid #d8b4fe' : '1px solid #d1d5db'
+                  }}
+                >
+                  {p.image ? (
+                    <img src={p.image} alt={p.name} style={styles.cardImg} />
+                  ) : (
+                    <div style={{ ...styles.noCardImg, backgroundColor: p.isCombo ? '#faf5ff' : '#f9fafb' }}>
+                      {p.isCombo ? '🎁' : '🥐'}
+                    </div>
+                  )}
                   <div style={styles.cardFooter}>
                     <span style={styles.cardTitle}>{p.name}</span>
+                    {p.isCombo && (
+                      <span style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#7e22ce', marginTop: '2px' }}>
+                        ${parseFloat(p.priceUnit || p.price || 0).toFixed(2)}
+                      </span>
+                    )}
                     {p.subcategory && <span style={{ fontSize: '0.65rem', color: '#6b7280', marginTop: '2px' }}>{p.subcategory}</span>}
                   </div>
                 </div>
@@ -500,7 +525,9 @@ const NuevoCliente = () => {
               cart.map((item) => (
                 <div key={item.id} style={styles.cartItemRow}>
                   <div style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
-                    <strong style={{ fontSize: '0.95rem', color: '#111827' }}>{item.name}</strong>
+                    <strong style={{ fontSize: '0.95rem', color: '#111827' }}>
+                      {item.isCombo ? `🎁 ${item.name}` : item.name}
+                    </strong>
                     <span style={{ fontSize: '0.8rem', color: '#6b7280' }}>{item.detailLabel}</span>
                   </div>
                   <strong style={{ fontSize: '1.05rem', color: '#111827', marginRight: '12px' }}>
@@ -546,56 +573,106 @@ const NuevoCliente = () => {
         </div>
       )}
 
-      {/* MODAL SELECCIÓN DE CANTIDAD/PESO */}
+      {/* MODAL SELECCIÓN DE CANTIDAD / COMBO */}
       {selectedProduct && (
         <div style={styles.modalOverlay}>
           <div style={styles.modalCard}>
             <div style={styles.modalHeader}>
-              <h3 style={{ margin: 0, fontSize: '1.2rem', color: '#111827' }}>{selectedProduct.name}</h3>
+              <h3 style={{ margin: 0, fontSize: '1.2rem', color: '#111827' }}>
+                {selectedProduct.isCombo ? `🎁 ${selectedProduct.name}` : selectedProduct.name}
+              </h3>
               <button onClick={() => setSelectedProduct(null)} style={styles.btnClose}>✕</button>
             </div>
-            
-            <div style={styles.modeSelectorRow}>
-              <button onClick={() => { setSellMode('weight'); setQuantity(''); }} style={{ ...styles.modeBtn, backgroundColor: sellMode === 'weight' ? '#dc2626' : '#e5e7eb', color: sellMode === 'weight' ? '#fff' : '#374151' }}>⚖️ Pesado (Gramos)</button>
-              <button onClick={() => { setSellMode('unit'); setQuantity(''); }} style={{ ...styles.modeBtn, backgroundColor: sellMode === 'unit' ? '#dc2626' : '#e5e7eb', color: sellMode === 'unit' ? '#fff' : '#374151' }}>🔢 Unidades</button>
-              <button onClick={() => { setSellMode('portion'); setQuantity(''); }} style={{ ...styles.modeBtn, backgroundColor: sellMode === 'portion' ? '#dc2626' : '#e5e7eb', color: sellMode === 'portion' ? '#fff' : '#374151' }}>🍰 Porciones</button>
-              <button onClick={() => { setSellMode('amount'); setQuantity(''); }} style={{ ...styles.modeBtn, backgroundColor: sellMode === 'amount' ? '#dc2626' : '#e5e7eb', color: sellMode === 'amount' ? '#fff' : '#374151' }}>💵 Monto $</button>
-            </div>
 
-            <div style={styles.quickPresetsRow}>
-              {sellMode === 'weight' && (
-                <>
-                  <button onClick={() => setQuantity('250')} style={styles.presetBtn}>1/4 Kg (250g)</button>
-                  <button onClick={() => setQuantity('500')} style={styles.presetBtn}>1/2 Kg (500g)</button>
-                  <button onClick={() => setQuantity('750')} style={styles.presetBtn}>3/4 Kg (750g)</button>
-                  <button onClick={() => setQuantity('1000')} style={styles.presetBtn}>1 Kg (1000g)</button>
-                </>
-              )}
-              {sellMode === 'unit' && (
-                <>
-                  <button onClick={() => setQuantity('1')} style={styles.presetBtn}>1 un</button>
-                  <button onClick={() => setQuantity('6')} style={styles.presetBtn}>1/2 Docena (6)</button>
-                  <button onClick={() => setQuantity('12')} style={styles.presetBtn}>1 Docena (12)</button>
-                </>
-              )}
-            </div>
+            {selectedProduct.isCombo ? (
+              <>
+                {Array.isArray(selectedProduct.comboItems) && selectedProduct.comboItems.length > 0 && (
+                  <div style={{ backgroundColor: '#faf5ff', padding: '10px', borderRadius: '8px', border: '1px solid #e9d5ff', fontSize: '0.82rem', color: '#581c87' }}>
+                    <strong>Este combo incluye:</strong>
+                    <ul style={{ margin: '4px 0 0 0', paddingLeft: '18px' }}>
+                      {selectedProduct.comboItems.map((comp, idx) => (
+                        <li key={idx}>
+                          {comp.quantity} {comp.mode === 'weight' ? 'gr' : comp.mode === 'porcion' ? 'porc' : 'un'} de <strong>{comp.name}</strong>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
-            <div style={styles.inputGroup}>
-              <label style={styles.inputLabel}>
-                {sellMode === 'weight' && 'Ingrese gramos (ej: 250):'}
-                {sellMode === 'unit' && 'Ingrese cantidad de unidades:'}
-                {sellMode === 'portion' && 'Ingrese cantidad de porciones:'}
-                {sellMode === 'amount' && 'Ingrese monto exacto en $:'}
-              </label>
-              <input type="number" min="1" value={quantity} onChange={(e) => setQuantity(e.target.value)} placeholder="0" autoFocus style={styles.touchInput} />
-            </div>
+                <div style={styles.quickPresetsRow}>
+                  <button onClick={() => setQuantity('1')} style={styles.presetBtn}>1 Combo</button>
+                  <button onClick={() => setQuantity('2')} style={styles.presetBtn}>2 Combos</button>
+                  <button onClick={() => setQuantity('3')} style={styles.presetBtn}>3 Combos</button>
+                </div>
+
+                <div style={styles.inputGroup}>
+                  <label style={styles.inputLabel}>Cantidad de Combos:</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={quantity}
+                    onChange={(e) => setQuantity(e.target.value)}
+                    placeholder="1"
+                    autoFocus
+                    style={styles.touchInput}
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                <div style={styles.modeSelectorRow}>
+                  <button onClick={() => { setSellMode('weight'); setQuantity(''); }} style={{ ...styles.modeBtn, backgroundColor: sellMode === 'weight' ? '#dc2626' : '#e5e7eb', color: sellMode === 'weight' ? '#fff' : '#374151' }}>⚖️ Pesado (Gramos)</button>
+                  <button onClick={() => { setSellMode('unit'); setQuantity(''); }} style={{ ...styles.modeBtn, backgroundColor: sellMode === 'unit' ? '#dc2626' : '#e5e7eb', color: sellMode === 'unit' ? '#fff' : '#374151' }}>🔢 Unidades</button>
+                  <button onClick={() => { setSellMode('portion'); setQuantity(''); }} style={{ ...styles.modeBtn, backgroundColor: sellMode === 'portion' ? '#dc2626' : '#e5e7eb', color: sellMode === 'portion' ? '#fff' : '#374151' }}>🍰 Porciones</button>
+                  <button onClick={() => { setSellMode('amount'); setQuantity(''); }} style={{ ...styles.modeBtn, backgroundColor: sellMode === 'amount' ? '#dc2626' : '#e5e7eb', color: sellMode === 'amount' ? '#fff' : '#374151' }}>💵 Monto $</button>
+                </div>
+
+                <div style={styles.quickPresetsRow}>
+                  {sellMode === 'weight' && (
+                    <>
+                      <button onClick={() => setQuantity('250')} style={styles.presetBtn}>1/4 Kg (250g)</button>
+                      <button onClick={() => setQuantity('500')} style={styles.presetBtn}>1/2 Kg (500g)</button>
+                      <button onClick={() => setQuantity('750')} style={styles.presetBtn}>3/4 Kg (750g)</button>
+                      <button onClick={() => setQuantity('1000')} style={styles.presetBtn}>1 Kg (1000g)</button>
+                    </>
+                  )}
+                  {sellMode === 'unit' && (
+                    <>
+                      <button onClick={() => setQuantity('1')} style={styles.presetBtn}>1 un</button>
+                      <button onClick={() => setQuantity('6')} style={styles.presetBtn}>1/2 Docena (6)</button>
+                      <button onClick={() => setQuantity('12')} style={styles.presetBtn}>1 Docena (12)</button>
+                    </>
+                  )}
+                </div>
+
+                <div style={styles.inputGroup}>
+                  <label style={styles.inputLabel}>
+                    {sellMode === 'weight' && 'Ingrese gramos (ej: 250):'}
+                    {sellMode === 'unit' && 'Ingrese cantidad de unidades:'}
+                    {sellMode === 'portion' && 'Ingrese cantidad de porciones:'}
+                    {sellMode === 'amount' && 'Ingrese monto exacto en $:'}
+                  </label>
+                  <input type="number" min="1" value={quantity} onChange={(e) => setQuantity(e.target.value)} placeholder="0" autoFocus style={styles.touchInput} />
+                </div>
+              </>
+            )}
 
             <div style={styles.subtotalDisplay}>
               <span>Subtotal:</span>
               <strong style={{ fontSize: '1.4rem', color: '#111827' }}>${calculatedSubtotal.toFixed(2)}</strong>
             </div>
 
-            <button onClick={handleAddToCart} disabled={calculatedSubtotal <= 0} style={{ ...styles.btnAddCart, backgroundColor: calculatedSubtotal <= 0 ? '#9ca3af' : '#dc2626', cursor: calculatedSubtotal <= 0 ? 'not-allowed' : 'pointer' }}>➕ AGREGAR AL PEDIDO</button>
+            <button
+              onClick={handleAddToCart}
+              disabled={calculatedSubtotal <= 0}
+              style={{
+                ...styles.btnAddCart,
+                backgroundColor: calculatedSubtotal <= 0 ? '#9ca3af' : (selectedProduct.isCombo ? '#7e22ce' : '#dc2626'),
+                cursor: calculatedSubtotal <= 0 ? 'not-allowed' : 'pointer'
+              }}
+            >
+              ➕ AGREGAR AL PEDIDO
+            </button>
           </div>
         </div>
       )}
@@ -640,7 +717,6 @@ const NuevoCliente = () => {
               </div>
             )}
 
-            {/* DETALLES DE PAGO EN EFECTIVO */}
             {paymentStep === 'cash_details' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 <div style={styles.summaryBox}>
@@ -708,7 +784,6 @@ const NuevoCliente = () => {
               </div>
             )}
 
-            {/* DETALLES DE PAGO DIGITAL */}
             {paymentStep === 'digital_details' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 <div style={{ ...styles.summaryBox, backgroundColor: '#eff6ff', border: '1px solid #bfdbfe' }}>
@@ -748,7 +823,6 @@ const NuevoCliente = () => {
               </div>
             )}
 
-            {/* MODAL FINAL DE ÉXITO */}
             {paymentStep === 'success_modal' && completedSaleData && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', textAlign: 'center' }}>
                 <div style={{ fontSize: '3rem', margin: '0 auto' }}>✅</div>
@@ -772,11 +846,9 @@ const NuevoCliente = () => {
                 </div>
               </div>
             )}
-
           </div>
         </div>
       )}
-
     </div>
   );
 };
@@ -785,9 +857,9 @@ const styles = {
   tabSwitchBtn: { padding: '8px 12px', borderRadius: '8px', border: 'none', fontWeight: 'bold', fontSize: '0.85rem', cursor: 'pointer' },
   categoryTab: { padding: '8px 14px', borderRadius: '8px', fontSize: '0.85rem', fontWeight: 'bold', cursor: 'pointer', whiteSpace: 'nowrap' },
   subCategoryTab: { padding: '4px 10px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: '600', cursor: 'pointer', whiteSpace: 'nowrap' },
-  productCard: { backgroundColor: '#ffffff', borderRadius: '12px', border: '1px solid #d1d5db', boxShadow: '0 2px 4px rgba(0, 0, 0, 0.05)', cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', overflow: 'hidden', minHeight: '130px' },
+  productCard: { backgroundColor: '#ffffff', borderRadius: '12px', boxShadow: '0 2px 4px rgba(0, 0, 0, 0.05)', cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', overflow: 'hidden', minHeight: '130px' },
   cardImg: { width: '100%', height: '85px', objectFit: 'cover' },
-  noCardImg: { width: '100%', height: '85px', backgroundColor: '#f9fafb', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '2rem' },
+  noCardImg: { width: '100%', height: '85px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '2rem' },
   cardFooter: { padding: '6px', textAlign: 'center', width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center' },
   cardTitle: { fontSize: '0.8rem', fontWeight: 'bold', color: '#111827', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' },
   btnVolver: { padding: '8px 12px', borderRadius: '6px', border: '1px solid #d1d5db', backgroundColor: '#fff', color: '#374151', fontWeight: 'bold', cursor: 'pointer', fontSize: '0.85rem' },
