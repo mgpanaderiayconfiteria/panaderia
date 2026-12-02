@@ -1,17 +1,22 @@
 import React, { useState, useEffect, useContext } from 'react';
 import { ProductContext } from '../context/ProductContext';
+import { AuthContext } from '../context/AuthContext';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 
 const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
   const { products, fetchProducts } = useContext(ProductContext);
+  const { user } = useContext(AuthContext);
+
+  // Detectar si es administrador o empleada/cajera
+  const isAdmin = user?.role === 'admin';
 
   const [suppliers, setSuppliers] = useState([]);
   const [selectedSupplierId, setSelectedSupplierId] = useState('');
   const [invoiceNumber, setInvoiceNumber] = useState('');
   
   // Opciones: 'Efectivo', 'Transferencia' o 'Pendiente'
-  const [paymentMethod, setPaymentMethod] = useState('Efectivo');
+  const [paymentMethod, setPaymentMethod] = useState(isAdmin ? 'Efectivo' : 'Pendiente');
   
   const [items, setItems] = useState([
     { productId: '', quantity: '', unitCost: '', subtotal: 0 }
@@ -39,7 +44,7 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
     if (transactionToEdit) {
       setSelectedSupplierId(transactionToEdit.supplierId || transactionToEdit.supplier || '');
       setInvoiceNumber(transactionToEdit.invoiceNumber || '');
-      setPaymentMethod(transactionToEdit.paymentMethod || 'Efectivo');
+      setPaymentMethod(transactionToEdit.paymentMethod || (isAdmin ? 'Efectivo' : 'Pendiente'));
 
       if (Array.isArray(transactionToEdit.items) && transactionToEdit.items.length > 0) {
         const initialItems = transactionToEdit.items.map((item) => {
@@ -59,7 +64,7 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
         setItems(initialItems);
       }
     }
-  }, [transactionToEdit, products]);
+  }, [transactionToEdit, products, isAdmin]);
 
   const handleAddItem = () => {
     setItems([...items, { productId: '', quantity: '', unitCost: '', subtotal: 0 }]);
@@ -91,7 +96,8 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
     updated[index].productId = productId;
 
     if (selectedProd) {
-      const baseCost = selectedProd.costPrice ?? selectedProd.cost ?? selectedProd.price ?? 0;
+      // Si es admin precarga el costo base; si es empleada lo deja en 0 interno sin mostrarlo
+      const baseCost = isAdmin ? (selectedProd.costPrice ?? selectedProd.cost ?? selectedProd.price ?? 0) : 0;
       updated[index].unitCost = baseCost > 0 ? baseCost.toString() : '';
       updated[index].subtotal = calculateSubtotal(selectedProd, updated[index].quantity, baseCost);
     } else {
@@ -130,13 +136,16 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
     const formattedItems = [];
     for (const item of items) {
       const prod = products.find(p => p._id === item.productId);
-      if (!prod || !item.quantity || !item.unitCost) {
+      
+      // Validar producto y cantidad siempre; el costo solo es obligatorio para el admin
+      if (!prod || !item.quantity || (isAdmin && !item.unitCost)) {
         setErrorMsg('Por favor completa todos los renglones de productos.');
         return;
       }
 
       const rawQty = parseFloat(item.quantity);
       const finalQuantity = prod.allowByWeight ? rawQty / 1000 : rawQty;
+      const finalUnitCost = isAdmin ? (parseFloat(item.unitCost) || 0) : 0;
 
       formattedItems.push({
         product: prod._id,
@@ -145,23 +154,28 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
         subcategory: prod.subcategory || '',
         sellType: prod.allowByWeight ? 'peso' : 'unidad',
         quantity: finalQuantity,
-        unitCost: parseFloat(item.unitCost),
-        subtotal: item.subtotal
+        unitCost: finalUnitCost,
+        subtotal: isAdmin ? item.subtotal : 0
       });
     }
 
     setLoading(true);
     setErrorMsg('');
 
+    const finalPaymentMethod = isAdmin ? paymentMethod : 'Pendiente';
+    const receivedBy = user?.name || user?.username || 'Empleada';
+
     const payload = {
       supplierId: selectedSupplierId,
       supplierName: supplierObj?.name || supplierObj?.companyName || 'Proveedor',
       items: formattedItems,
-      totalAmount,
+      totalAmount: isAdmin ? totalAmount : 0,
       invoiceNumber,
-      paymentMethod, // 'Efectivo', 'Transferencia' o 'Pendiente'
-      isPaid: paymentMethod !== 'Pendiente', // Ayuda al backend a saber si hubo movimiento de dinero
-      notes: paymentMethod === 'Pendiente' ? 'Entrega recibida - Pago pendiente' : `Pago mediante ${paymentMethod}`
+      paymentMethod: finalPaymentMethod,
+      isPaid: finalPaymentMethod !== 'Pendiente',
+      notes: isAdmin
+        ? (finalPaymentMethod === 'Pendiente' ? 'Entrega recibida - Pago pendiente' : `Pago mediante ${finalPaymentMethod}`)
+        : `Mercadería recibida en caja por ${receivedBy} (Sin valorizar - Pendiente de carga de costo)`
     };
 
     try {
@@ -223,9 +237,16 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
           margin-bottom: 10px;
         }
 
-        .inputs-group {
+        .inputs-group-admin {
           display: grid;
           grid-template-columns: 1fr 1fr auto auto;
+          gap: 8px;
+          align-items: center;
+        }
+
+        .inputs-group-staff {
+          display: grid;
+          grid-template-columns: 1fr auto;
           gap: 8px;
           align-items: center;
         }
@@ -284,7 +305,11 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
       <div className="modal-responsive">
         <div style={styles.header}>
           <h3 style={{ margin: 0, fontSize: '1rem', color: '#0f172a' }}>
-            {transactionToEdit ? '✏️ EDITAR INGRESO / COMPRA' : '📦 INGRESO MÚLTIPLE DE PRODUCTOS / PROVEEDOR'}
+            {transactionToEdit
+              ? '✏️ EDITAR INGRESO / COMPRA'
+              : isAdmin
+              ? '📦 INGRESO MÚLTIPLE DE PRODUCTOS / PROVEEDOR'
+              : '🚚 RECEPCIÓN DE MERCADERÍA (SUMAR STOCK)'}
           </h3>
           <button onClick={onClose} style={styles.btnClose}>✕</button>
         </div>
@@ -323,7 +348,9 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
           </div>
 
           <div style={styles.itemsContainer}>
-            <span style={{ fontSize: '0.85rem', fontWeight: 'bold', marginBottom: '4px' }}>Productos a ingresar:</span>
+            <span style={{ fontSize: '0.85rem', fontWeight: 'bold', marginBottom: '4px' }}>
+              Mercadería recibida:
+            </span>
             {items.map((item, index) => {
               const selectedProd = products.find(p => p._id === item.productId);
               return (
@@ -336,47 +363,54 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
                       style={styles.input}
                     >
                       <option value="">-- Producto --</option>
-                      {products.map(p => (
-                        <option key={p._id} value={p._id}>
-                          {p.name} {p.allowByWeight ? '(Por Peso/Kg)' : '(Por Unidad)'}
-                        </option>
-                      ))}
+                      {products
+                        .filter(p => !p.isCombo) // Evitar cargar stock a combos virtuales
+                        .map(p => (
+                          <option key={p._id} value={p._id}>
+                            {p.name} {p.allowByWeight ? '(Por Peso/Kg)' : '(Por Unidad)'}
+                          </option>
+                        ))}
                     </select>
                   </div>
 
-                  <div className="inputs-group">
+                  <div className={isAdmin ? 'inputs-group-admin' : 'inputs-group-staff'}>
                     <div>
                       <input
                         type="number"
-                        placeholder={selectedProd?.allowByWeight ? 'Gramos' : 'Cant'}
+                        placeholder={selectedProd?.allowByWeight ? 'Gramos recibidos' : 'Cantidad recibida'}
                         value={item.quantity}
                         onChange={(e) => handleItemChange(index, 'quantity', e.target.value)}
                         required
                         style={styles.input}
                       />
                       <span style={{ fontSize: '0.68rem', color: '#64748b' }}>
-                        {selectedProd?.allowByWeight ? 'Ej: 5000 gr' : 'Unidades'}
+                        {selectedProd?.allowByWeight ? 'Ingresar en gramos (Ej: 5000 gr)' : 'Unidades'}
                       </span>
                     </div>
 
-                    <div>
-                      <input
-                        type="number"
-                        step="0.01"
-                        placeholder="Costo Nuevo"
-                        value={item.unitCost}
-                        onChange={(e) => handleItemChange(index, 'unitCost', e.target.value)}
-                        required
-                        style={{ ...styles.input, fontWeight: 'bold', color: '#1e293b' }}
-                      />
-                      <span style={{ fontSize: '0.68rem', color: '#64748b' }}>
-                        {selectedProd?.allowByWeight ? '$ / Kg' : '$ / Unid'}
-                      </span>
-                    </div>
+                    {/* LOS CAMPOS DE COSTO Y SUBTOTAL SOLO SE MUESTRAN AL ADMIN */}
+                    {isAdmin && (
+                      <>
+                        <div>
+                          <input
+                            type="number"
+                            step="0.01"
+                            placeholder="Costo Nuevo"
+                            value={item.unitCost}
+                            onChange={(e) => handleItemChange(index, 'unitCost', e.target.value)}
+                            required
+                            style={{ ...styles.input, fontWeight: 'bold', color: '#1e293b' }}
+                          />
+                          <span style={{ fontSize: '0.68rem', color: '#64748b' }}>
+                            {selectedProd?.allowByWeight ? '$ / Kg' : '$ / Unid'}
+                          </span>
+                        </div>
 
-                    <div style={styles.subtotalText}>
-                      ${item.subtotal.toFixed(2)}
-                    </div>
+                        <div style={styles.subtotalText}>
+                          ${item.subtotal.toFixed(2)}
+                        </div>
+                      </>
+                    )}
 
                     {items.length > 1 && (
                       <button type="button" onClick={() => handleRemoveItem(index)} style={styles.btnDelete}>
@@ -393,45 +427,53 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
             </button>
           </div>
 
-          {/* Opciones de Estado de Pago */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            <span style={{ fontSize: '0.85rem', fontWeight: 'bold', color: '#334155' }}>
-              Estado del Pago:
-            </span>
-            <div className="payment-toggle">
-              <button
-                type="button"
-                className={`btn-payment ${paymentMethod === 'Efectivo' ? 'active-efectivo' : ''}`}
-                onClick={() => setPaymentMethod('Efectivo')}
-              >
-                💵 Efectivo
-              </button>
-              <button
-                type="button"
-                className={`btn-payment ${paymentMethod === 'Transferencia' ? 'active-transferencia' : ''}`}
-                onClick={() => setPaymentMethod('Transferencia')}
-              >
-                💳 Transferencia
-              </button>
-              <button
-                type="button"
-                className={`btn-payment ${paymentMethod === 'Pendiente' ? 'active-pendiente' : ''}`}
-                onClick={() => setPaymentMethod('Pendiente')}
-              >
-                ⏳ A Cuenta (Pendiente)
-              </button>
-            </div>
-          </div>
+          {/* OPCIONES DE PAGO Y TOTAL VALORIZADO: EXCLUSIVOS PARA EL DUEÑO (ADMIN) */}
+          {isAdmin && (
+            <>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <span style={{ fontSize: '0.85rem', fontWeight: 'bold', color: '#334155' }}>
+                  Estado del Pago:
+                </span>
+                <div className="payment-toggle">
+                  <button
+                    type="button"
+                    className={`btn-payment ${paymentMethod === 'Efectivo' ? 'active-efectivo' : ''}`}
+                    onClick={() => setPaymentMethod('Efectivo')}
+                  >
+                    💵 Efectivo
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn-payment ${paymentMethod === 'Transferencia' ? 'active-transferencia' : ''}`}
+                    onClick={() => setPaymentMethod('Transferencia')}
+                  >
+                    💳 Transferencia
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn-payment ${paymentMethod === 'Pendiente' ? 'active-pendiente' : ''}`}
+                    onClick={() => setPaymentMethod('Pendiente')}
+                  >
+                    ⏳ A Cuenta (Pendiente)
+                  </button>
+                </div>
+              </div>
 
-          <div style={styles.totalBox}>
-            <span>TOTAL VALORIZADO:</span>
-            <strong>${totalAmount.toFixed(2)}</strong>
-          </div>
+              <div style={styles.totalBox}>
+                <span>TOTAL VALORIZADO:</span>
+                <strong>${totalAmount.toFixed(2)}</strong>
+              </div>
+            </>
+          )}
 
           <div style={styles.actions}>
             <button type="button" onClick={onClose} style={styles.btnCancel}>Cancelar</button>
             <button type="submit" disabled={loading} style={styles.btnSubmit}>
-              {loading ? 'Procesando...' : (transactionToEdit ? 'Guardar Cambios' : 'Confirmar e Incrementar Stocks')}
+              {loading
+                ? 'Procesando...'
+                : transactionToEdit
+                ? 'Guardar Cambios'
+                : 'Confirmar e Incrementar Stock'}
             </button>
           </div>
         </form>

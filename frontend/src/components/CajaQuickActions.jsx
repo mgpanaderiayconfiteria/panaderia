@@ -1,10 +1,13 @@
 import React, { useState, useContext } from 'react';
 import { ProductContext } from '../context/ProductContext';
+import { AuthContext } from '../context/AuthContext';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 
 const CajaQuickActions = ({ onClose }) => {
   const { fetchProducts } = useContext(ProductContext);
+  const { user } = useContext(AuthContext);
+  const isAdmin = user?.role === 'admin';
 
   const [formData, setFormData] = useState({
     name: '',
@@ -29,7 +32,7 @@ const CajaQuickActions = ({ onClose }) => {
 
     const priceNum = parseFloat(formData.price) || 0;
     const stockNum = parseFloat(formData.stock) || 0;
-    const cogsNum = parseFloat(formData.cogs) || 0;
+    const cogsNum = isAdmin ? (parseFloat(formData.cogs) || 0) : 0;
 
     if (!formData.name.trim() || priceNum <= 0) {
       setErrorMsg('Ingresa un nombre y precio válidos.');
@@ -37,7 +40,6 @@ const CajaQuickActions = ({ onClose }) => {
       return;
     }
 
-    // Estructurar payload exacto que requiere createProduct en el backend
     const payload = {
       name: formData.name.trim(),
       category: formData.category,
@@ -65,7 +67,7 @@ const CajaQuickActions = ({ onClose }) => {
         throw new Error(errData.message || 'Error al guardar el producto');
       }
 
-      await fetchProducts(); // Recargar catálogo en pantalla de caja
+      await fetchProducts();
       onClose();
     } catch (err) {
       setErrorMsg(err.message);
@@ -148,18 +150,20 @@ const CajaQuickActions = ({ onClose }) => {
             </label>
           </div>
 
-          <label style={styles.label}>
-            Costo Estimado / COGS ($) (Opcional):
-            <input
-              type="number"
-              step="0.01"
-              name="cogs"
-              value={formData.cogs}
-              onChange={handleChange}
-              placeholder="0.00"
-              style={styles.input}
-            />
-          </label>
+          {isAdmin && (
+            <label style={styles.label}>
+              Costo Estimado / COGS ($) (Opcional):
+              <input
+                type="number"
+                step="0.01"
+                name="cogs"
+                value={formData.cogs}
+                onChange={handleChange}
+                placeholder="0.00"
+                style={styles.input}
+              />
+            </label>
+          )}
 
           <div style={styles.actions}>
             <button type="button" onClick={onClose} style={styles.btnCancel}>Cancelar</button>
