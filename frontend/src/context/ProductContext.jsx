@@ -1,18 +1,17 @@
-import React, { createContext, useState, useEffect } from 'react';
+import React, { createContext, useState, useEffect, useCallback, useRef } from 'react';
 
 export const ProductContext = createContext();
 
 const BACKEND_URL = 'https://panaderia-2syo.onrender.com';
 
-const BASE_URL = window.location.hostname === 'localhost' 
-  ? 'http://localhost:5000' 
-  : BACKEND_URL;
+const BASE_URL =
+  import.meta.env.VITE_API_URL ||
+  (window.location.hostname === 'localhost' ? 'http://localhost:5000' : BACKEND_URL);
 
-const API_URL = `${BASE_URL}/api/products`;
+const API_URL = `${BASE_URL.replace(/\/+$/, '')}/api/products`;
 const PRODUCTS_CACHE_KEY = 'mg_cached_products';
 
 export const ProductProvider = ({ children }) => {
-  // Inicializar directamente con el caché local para carga instantánea incluso sin red
   const [products, setProducts] = useState(() => {
     try {
       const cached = localStorage.getItem(PRODUCTS_CACHE_KEY);
@@ -22,33 +21,62 @@ export const ProductProvider = ({ children }) => {
     }
   });
 
-  const fetchProducts = async () => {
-    if (!navigator.onLine) return; // Si no hay señal, mantener el catálogo en caché
+  const inFlightRef = useRef(null);
+  const lastFetchedAtRef = useRef(0);
 
-    try {
-      const response = await fetch(API_URL);
-      const contentType = response.headers.get('content-type');
+  const fetchProducts = useCallback(async ({ force = false } = {}) => {
+    if (!navigator.onLine) return;
 
-      if (!response.ok || !contentType || !contentType.includes('application/json')) {
-        const text = await response.text();
-        console.error('⚠️ Respuesta no JSON en GET /api/products:', response.status, text);
-        return;
-      }
-
-      const data = await response.json();
-      const validList = Array.isArray(data) ? data : [];
-      setProducts(validList);
-      localStorage.setItem(PRODUCTS_CACHE_KEY, JSON.stringify(validList));
-    } catch (error) {
-      console.warn('Sin conexión para actualizar productos, usando copia local:', error);
+    const now = Date.now();
+    if (!force && now - lastFetchedAtRef.current < 1500) {
+      return inFlightRef.current;
     }
-  };
+
+    if (inFlightRef.current) {
+      return inFlightRef.current;
+    }
+
+    const requestPromise = (async () => {
+      try {
+        const response = await fetch(API_URL, { cache: 'no-store' });
+        const contentType = response.headers.get('content-type');
+
+        if (!response.ok || !contentType || !contentType.includes('application/json')) {
+          const text = await response.text();
+          console.error('⚠️ Respuesta no JSON en GET /api/products:', response.status, text);
+          return;
+        }
+
+        const data = await response.json();
+        const validList = Array.isArray(data) ? data : [];
+        lastFetchedAtRef.current = Date.now();
+        setProducts(validList);
+        try {
+          localStorage.setItem(PRODUCTS_CACHE_KEY, JSON.stringify(validList));
+        } catch (err) {
+          console.warn('No se pudo cachear productos localmente:', err);
+        }
+      } catch (error) {
+        console.warn('Sin conexión para actualizar productos, usando copia local:', error);
+      } finally {
+        inFlightRef.current = null;
+      }
+    })();
+
+    inFlightRef.current = requestPromise;
+    return requestPromise;
+  }, []);
 
   useEffect(() => {
-    fetchProducts();
-    window.addEventListener('online', fetchProducts);
-    return () => window.removeEventListener('online', fetchProducts);
-  }, []);
+    fetchProducts({ force: true });
+
+    const handleOnline = () => {
+      fetchProducts({ force: true });
+    };
+
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [fetchProducts]);
 
   const addProduct = async (productData) => {
     try {
@@ -87,7 +115,9 @@ export const ProductProvider = ({ children }) => {
       const savedProduct = await response.json();
       setProducts((prev) => {
         const updated = [savedProduct, ...prev];
-        localStorage.setItem(PRODUCTS_CACHE_KEY, JSON.stringify(updated));
+        try {
+          localStorage.setItem(PRODUCTS_CACHE_KEY, JSON.stringify(updated));
+        } catch {}
         return updated;
       });
       return savedProduct;
@@ -116,7 +146,9 @@ export const ProductProvider = ({ children }) => {
       const updatedProduct = await response.json();
       setProducts((prev) => {
         const updated = prev.map((p) => ((p._id || p.id) === id ? updatedProduct : p));
-        localStorage.setItem(PRODUCTS_CACHE_KEY, JSON.stringify(updated));
+        try {
+          localStorage.setItem(PRODUCTS_CACHE_KEY, JSON.stringify(updated));
+        } catch {}
         return updated;
       });
     } catch (error) {
@@ -130,7 +162,9 @@ export const ProductProvider = ({ children }) => {
       if (!response.ok) return;
       setProducts((prev) => {
         const updated = prev.filter((p) => (p._id || p.id) !== id);
-        localStorage.setItem(PRODUCTS_CACHE_KEY, JSON.stringify(updated));
+        try {
+          localStorage.setItem(PRODUCTS_CACHE_KEY, JSON.stringify(updated));
+        } catch {}
         return updated;
       });
     } catch (error) {
