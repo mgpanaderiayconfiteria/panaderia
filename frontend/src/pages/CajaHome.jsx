@@ -1,4 +1,4 @@
-import React, { useState, useContext, useEffect } from 'react';
+import React, { useState, useContext, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import StockCatalog from '../components/StockCatalog';
 import RegistrarIngresoCaja from '../components/RegistrarIngresoCaja';
@@ -6,11 +6,23 @@ import { SaleContext } from '../context/SaleContext';
 import { AuthContext } from '../context/AuthContext';
 import { ProductContext } from '../context/ProductContext';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+const BACKEND_URL = 'https://panaderia-2syo.onrender.com';
+const BASE_URL =
+  import.meta.env.VITE_API_URL ||
+  (window.location.hostname === 'localhost' ? 'http://localhost:5000' : BACKEND_URL);
+const API_URL = BASE_URL.replace(/\/+$/, '');
 
 const CajaHome = () => {
   const navigate = useNavigate();
-  const { sales, openCashSession, closeCashSession, currentSession } = useContext(SaleContext);
+  const {
+    sales,
+    openCashSession,
+    closeCashSession,
+    queueOfflineShiftClosure,
+    currentSession,
+    pendingOfflineCount,
+    isSyncing
+  } = useContext(SaleContext);
   const { user, logout } = useContext(AuthContext);
   const { products, fetchProducts } = useContext(ProductContext);
 
@@ -22,28 +34,52 @@ const CajaHome = () => {
 
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const [initialCash, setInitialCash] = useState(currentSession?.initialAmount || localStorage.getItem('mg_initial_cash') || '0');
+  const [initialCash, setInitialCash] = useState(() =>
+    String(currentSession?.initialAmount ?? localStorage.getItem('mg_initial_cash') ?? '0')
+  );
   const [tempCashInput, setTempCashInput] = useState('');
   const [actualCashInput, setActualCashInput] = useState('');
   const [selectedWasteProd, setSelectedWasteProd] = useState('');
   const [wasteQty, setWasteQty] = useState('');
 
   useEffect(() => {
-    // Si no hay una sesión activa abierta en SaleContext ni monto inicial guardado, solicitar apertura
-    if (!currentSession && !localStorage.getItem('mg_initial_cash')) {
+    if (currentSession) {
+      setInitialCash(String(currentSession.initialAmount ?? 0));
+      setShowAperturaModal(false);
+    } else if (!localStorage.getItem('mg_initial_cash')) {
       setShowAperturaModal(true);
     }
   }, [currentSession]);
 
-  const totalEfectivoVentas = sales
-    ? sales.filter(s => (s.paymentMethod || 'efectivo') === 'efectivo').reduce((acc, s) => acc + (parseFloat(s.total) || 0), 0)
-    : 0;
+  const turnSales = useMemo(() => {
+    if (!currentSession || !Array.isArray(sales)) return [];
+    return sales.filter((s) => {
+      if (!s || s.status === 'cancelled') return false;
+      if (s.cashSessionId) return String(s.cashSessionId) === String(currentSession.id);
+      const idStr = String(s._id || s.id || '');
+      return Boolean(s.isOfflinePending || idStr.startsWith('SALE-LOCAL-'));
+    });
+  }, [sales, currentSession]);
 
-  const totalDigital = sales
-    ? sales.filter(s => s.paymentMethod === 'digital').reduce((acc, s) => acc + (parseFloat(s.total) || 0), 0)
-    : 0;
+  const totalEfectivoVentas = useMemo(
+    () =>
+      turnSales
+        .filter((s) => (s.paymentMethod || 'efectivo') === 'efectivo')
+        .reduce((acc, s) => acc + (parseFloat(s.total) || 0), 0),
+    [turnSales]
+  );
 
-  const fondoInicialNum = parseFloat(initialCash) || 0;
+  const totalDigital = useMemo(
+    () =>
+      turnSales
+        .filter((s) => s.paymentMethod === 'digital')
+        .reduce((acc, s) => acc + (parseFloat(s.total) || 0), 0),
+    [turnSales]
+  );
+
+  const fondoInicialNum = currentSession
+    ? parseFloat(currentSession.initialAmount) || 0
+    : parseFloat(initialCash) || 0;
   const efectivoEsperadoEnCaja = fondoInicialNum + totalEfectivoVentas;
   const recaudacionTotalProcesada = totalEfectivoVentas + totalDigital;
   const efectivoRealNum = parseFloat(actualCashInput) || 0;
@@ -54,7 +90,6 @@ const CajaHome = () => {
     setInitialCash(cashVal.toString());
     localStorage.setItem('mg_initial_cash', cashVal.toString());
 
-    // Crear y registrar formalmente la nueva sesión de caja en el contexto
     if (openCashSession) {
       openCashSession(cashVal, user);
     }
@@ -69,7 +104,7 @@ const CajaHome = () => {
     }
 
     setIsSubmitting(true);
-    const prodObj = products.find(p => (p._id || p.id) === selectedWasteProd);
+    const prodObj = products.find((p) => (p._id || p.id) === selectedWasteProd);
 
     try {
       const res = await fetch(`${API_URL}/api/shifts/waste`, {
@@ -94,7 +129,7 @@ const CajaHome = () => {
       } else {
         alert('No se pudo registrar la merma en el servidor.');
       }
-    } catch (e) {
+    } catch {
       alert('Error de conexión al registrar sobrante.');
     } finally {
       setIsSubmitting(false);
@@ -109,6 +144,8 @@ const CajaHome = () => {
 
     setIsSubmitting(true);
     const closurePayload = {
+      sessionId: currentSession?.id || null,
+      openedAt: currentSession?.openedAt || null,
       employee: user?.name || user?.username || 'Cajera',
       initialCash: fondoInicialNum,
       cashSales: totalEfectivoVentas,
@@ -116,28 +153,38 @@ const CajaHome = () => {
       expectedCash: efectivoEsperadoEnCaja,
       actualCash: efectivoRealNum,
       difference: diferenciaCaja,
-      totalRevenue: recaudacionTotalProcesada
+      totalRevenue: recaudacionTotalProcesada,
+      ordersCount: turnSales.length
     };
 
-    try {
-      await fetch(`${API_URL}/api/shifts/close`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(closurePayload)
-      });
-    } catch (e) {
-      console.warn('Servidor no disponible para guardar el reporte físico del turno.');
-    } finally {
-      setIsSubmitting(false);
+    let sentToServer = false;
+    if (navigator.onLine) {
+      try {
+        const res = await fetch(`${API_URL}/api/shifts/close`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(closurePayload)
+        });
+        sentToServer = res.ok;
+      } catch {
+        sentToServer = false;
+      }
     }
 
-    // Cerrar la sesión en SaleContext (esto limpia las ventas activas y resetea la sesión actual)
+    if (!sentToServer && queueOfflineShiftClosure) {
+      queueOfflineShiftClosure(closurePayload);
+    }
+
     if (closeCashSession) {
       closeCashSession(efectivoRealNum, user);
     }
 
-    alert(`Turno cerrado exitosamente.\n\nEfectivo Esperado: $${efectivoEsperadoEnCaja.toFixed(2)}\nEfectivo Real: $${efectivoRealNum.toFixed(2)}\nDiferencia: $${diferenciaCaja.toFixed(2)}`);
-    
+    setIsSubmitting(false);
+
+    alert(
+      `Turno cerrado ${sentToServer ? 'exitosamente' : 'en modo offline (se sincronizará al volver internet)'}.\n\nÓrdenes del turno: ${turnSales.length}\nEfectivo Esperado: $${efectivoEsperadoEnCaja.toFixed(2)}\nEfectivo Real: $${efectivoRealNum.toFixed(2)}\nDiferencia: $${diferenciaCaja.toFixed(2)}`
+    );
+
     localStorage.removeItem('mg_initial_cash');
     localStorage.removeItem('mg_current_shift_sales');
     setShowCierreModal(false);
@@ -286,14 +333,15 @@ const CajaHome = () => {
         }
       `}</style>
 
-      {/* BARRA SUPERIOR DE CONTEXTO DE CAJA */}
       <div className="top-info-bar">
         <span>👤 Cajera: <strong>{user?.name || user?.username || 'Caja Activa'}</strong></span>
         <span>💵 Fondo Inicial: <strong>${fondoInicialNum.toFixed(2)}</strong></span>
+        {pendingOfflineCount > 0 && (
+          <span>⏳ Pendientes sync: <strong>{isSyncing ? '...' : pendingOfflineCount}</strong></span>
+        )}
         <button onClick={() => setShowAperturaModal(true)} style={styles.btnLinkEdit}>Ajustar Fondo</button>
       </div>
 
-      {/* BOTONES PRINCIPALES EN TONOS ROJOS */}
       <div className="buttons-grid">
         <button className="btn-circle btn-main-red" onClick={() => navigate('/nuevo-cliente')}>
           <span>Nuevo Cliente +</span>
@@ -320,7 +368,6 @@ const CajaHome = () => {
         </button>
       </div>
 
-      {/* MODAL APERTURA DE CAJA */}
       {showAperturaModal && (
         <div style={styles.modalOverlay}>
           <div className="modal-card">
@@ -345,7 +392,6 @@ const CajaHome = () => {
         </div>
       )}
 
-      {/* MODAL CATALOGO */}
       {showCatalog && (
         <div style={styles.modalOverlay}>
           <div className="modal-content-large">
@@ -358,7 +404,6 @@ const CajaHome = () => {
         </div>
       )}
 
-      {/* MODAL REGISTRAR DESPERDICIO / SOBRANTE */}
       {showWasteModal && (
         <div style={styles.modalOverlay}>
           <div className="modal-card">
@@ -390,8 +435,8 @@ const CajaHome = () => {
               style={styles.inputForm}
               disabled={isSubmitting}
             />
-            <button 
-              onClick={handleRegisterWaste} 
+            <button
+              onClick={handleRegisterWaste}
               className="btn-action-rojo"
               disabled={isSubmitting}
             >
@@ -401,12 +446,10 @@ const CajaHome = () => {
         </div>
       )}
 
-      {/* MODAL COMPLETO DE ALTA / RECEPCIÓN DE PROVEEDORES */}
       {showIngresoProveedorModal && (
         <RegistrarIngresoCaja onClose={() => setShowIngresoProveedorModal(false)} />
       )}
 
-      {/* MODAL CIERRE DE TURNO */}
       {showCierreModal && (
         <div style={styles.modalOverlay}>
           <div className="modal-card">
@@ -417,19 +460,19 @@ const CajaHome = () => {
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', margin: '8px 0' }}>
               <div style={styles.resumenRow}>
-                <span>Ventas Totales:</span>
-                <strong>{sales ? sales.length : 0} órdenes</strong>
+                <span>Ventas del Turno:</span>
+                <strong>{turnSales.length} órdenes</strong>
               </div>
               <div style={styles.resumenRow}>
                 <span>Fondo Inicial de Caja:</span>
                 <strong>${fondoInicialNum.toFixed(2)}</strong>
               </div>
               <div style={styles.resumenRow}>
-                <span>Ventas en Efectivo:</span>
+                <span>Ventas en Efectivo (Turno):</span>
                 <strong style={{ color: '#111827' }}>+ ${totalEfectivoVentas.toFixed(2)}</strong>
               </div>
               <div style={styles.resumenRow}>
-                <span>Cobros Digitales:</span>
+                <span>Cobros Digitales (Turno):</span>
                 <strong style={{ color: '#111827' }}>${totalDigital.toFixed(2)}</strong>
               </div>
 
@@ -455,16 +498,18 @@ const CajaHome = () => {
               </div>
 
               {actualCashInput !== '' && (
-                <div style={{
-                  padding: '6px 8px',
-                  borderRadius: '6px',
-                  fontSize: '0.8rem',
-                  fontWeight: 'bold',
-                  textAlign: 'center',
-                  backgroundColor: '#ffffff',
-                  color: diferenciaCaja === 0 ? '#059669' : diferenciaCaja > 0 ? '#2563eb' : '#dc2626',
-                  border: `1px solid ${diferenciaCaja === 0 ? '#10b981' : diferenciaCaja > 0 ? '#3b82f6' : '#ef4444'}`
-                }}>
+                <div
+                  style={{
+                    padding: '6px 8px',
+                    borderRadius: '6px',
+                    fontSize: '0.8rem',
+                    fontWeight: 'bold',
+                    textAlign: 'center',
+                    backgroundColor: '#ffffff',
+                    color: diferenciaCaja === 0 ? '#059669' : diferenciaCaja > 0 ? '#2563eb' : '#dc2626',
+                    border: `1px solid ${diferenciaCaja === 0 ? '#10b981' : diferenciaCaja > 0 ? '#3b82f6' : '#ef4444'}`
+                  }}
+                >
                   {diferenciaCaja === 0 && '✅ Caja Cuadrada Perfecta'}
                   {diferenciaCaja > 0 && `🔵 Sobrante en Caja: +$${diferenciaCaja.toFixed(2)}`}
                   {diferenciaCaja < 0 && `⚠️ Faltante en Caja: -$${Math.abs(diferenciaCaja).toFixed(2)}`}
@@ -472,8 +517,8 @@ const CajaHome = () => {
               )}
             </div>
 
-            <button 
-              onClick={handleFinalizarTurno} 
+            <button
+              onClick={handleFinalizarTurno}
               className="btn-action-rojo"
               disabled={isSubmitting}
             >
