@@ -2,7 +2,6 @@ import React, { createContext, useState, useEffect } from 'react';
 
 export const ProductContext = createContext();
 
-// URL exacta del Web Service (Backend en Node.js)
 const BACKEND_URL = 'https://panaderia-2syo.onrender.com';
 
 const BASE_URL = window.location.hostname === 'localhost' 
@@ -10,11 +9,22 @@ const BASE_URL = window.location.hostname === 'localhost'
   : BACKEND_URL;
 
 const API_URL = `${BASE_URL}/api/products`;
+const PRODUCTS_CACHE_KEY = 'mg_cached_products';
 
 export const ProductProvider = ({ children }) => {
-  const [products, setProducts] = useState([]);
+  // Inicializar directamente con el caché local para carga instantánea incluso sin red
+  const [products, setProducts] = useState(() => {
+    try {
+      const cached = localStorage.getItem(PRODUCTS_CACHE_KEY);
+      return cached ? JSON.parse(cached) : [];
+    } catch {
+      return [];
+    }
+  });
 
   const fetchProducts = async () => {
+    if (!navigator.onLine) return; // Si no hay señal, mantener el catálogo en caché
+
     try {
       const response = await fetch(API_URL);
       const contentType = response.headers.get('content-type');
@@ -26,19 +36,22 @@ export const ProductProvider = ({ children }) => {
       }
 
       const data = await response.json();
-      setProducts(Array.isArray(data) ? data : []);
+      const validList = Array.isArray(data) ? data : [];
+      setProducts(validList);
+      localStorage.setItem(PRODUCTS_CACHE_KEY, JSON.stringify(validList));
     } catch (error) {
-      console.error('Error de red en fetchProducts:', error);
+      console.warn('Sin conexión para actualizar productos, usando copia local:', error);
     }
   };
 
   useEffect(() => {
     fetchProducts();
+    window.addEventListener('online', fetchProducts);
+    return () => window.removeEventListener('online', fetchProducts);
   }, []);
 
   const addProduct = async (productData) => {
     try {
-      // Formatear payload para garantizar compatibilidad con el esquema del backend
       const formattedPayload = {
         name: productData.name,
         category: productData.category || 'Panadería',
@@ -72,7 +85,11 @@ export const ProductProvider = ({ children }) => {
       }
 
       const savedProduct = await response.json();
-      setProducts((prev) => [savedProduct, ...prev]);
+      setProducts((prev) => {
+        const updated = [savedProduct, ...prev];
+        localStorage.setItem(PRODUCTS_CACHE_KEY, JSON.stringify(updated));
+        return updated;
+      });
       return savedProduct;
     } catch (error) {
       console.error('Error de red en addProduct:', error);
@@ -97,9 +114,11 @@ export const ProductProvider = ({ children }) => {
       }
 
       const updatedProduct = await response.json();
-      setProducts((prev) =>
-        prev.map((p) => ((p._id || p.id) === id ? updatedProduct : p))
-      );
+      setProducts((prev) => {
+        const updated = prev.map((p) => ((p._id || p.id) === id ? updatedProduct : p));
+        localStorage.setItem(PRODUCTS_CACHE_KEY, JSON.stringify(updated));
+        return updated;
+      });
     } catch (error) {
       console.error('Error en updateProduct:', error);
     }
@@ -109,7 +128,11 @@ export const ProductProvider = ({ children }) => {
     try {
       const response = await fetch(`${API_URL}/${id}`, { method: 'DELETE' });
       if (!response.ok) return;
-      setProducts((prev) => prev.filter((p) => (p._id || p.id) !== id));
+      setProducts((prev) => {
+        const updated = prev.filter((p) => (p._id || p.id) !== id);
+        localStorage.setItem(PRODUCTS_CACHE_KEY, JSON.stringify(updated));
+        return updated;
+      });
     } catch (error) {
       console.error('Error en deleteProduct:', error);
     }

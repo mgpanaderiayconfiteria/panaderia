@@ -5,6 +5,7 @@ import { ProductProvider } from './context/ProductContext';
 import { SaleProvider } from './context/SaleContext';
 
 import Navbar from './components/Navbar';
+import UpdateAndOfflineBanner from './components/UpdateAndOfflineBanner';
 import Login from './pages/Login';
 import CajaHome from './pages/CajaHome';
 import NuevoCliente from './pages/NuevoCliente';
@@ -32,6 +33,7 @@ function AppContent() {
   return (
     <BrowserRouter>
       <Navbar />
+      <UpdateAndOfflineBanner />
       <Routes>
         <Route 
           path="/login" 

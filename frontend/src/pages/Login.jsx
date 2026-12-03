@@ -1,4 +1,4 @@
-import React, { useState, useContext } from 'react';
+import React, { useState, useContext, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AuthContext } from '../context/AuthContext';
 
@@ -7,8 +7,21 @@ const Login = () => {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [isOnline, setIsOnline] = useState(navigator.onLine);
   const { login } = useContext(AuthContext);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -31,7 +44,7 @@ const Login = () => {
         setError(result?.message || 'Credenciales incorrectas');
       }
     } catch (err) {
-      setError('Error al conectar con el servidor. Intente nuevamente.');
+      setError('Error al iniciar sesión. Intente nuevamente.');
     } finally {
       setLoading(false);
     }
@@ -111,6 +124,12 @@ const Login = () => {
           <p style={styles.subtitle}>Sistema de Gestión y Punto de Venta</p>
         </div>
 
+        {!isOnline && (
+          <div style={styles.offlineNotice}>
+            📡 <strong>Modo Sin Internet:</strong> Ingreso local habilitado para usuarios registrados en este equipo.
+          </div>
+        )}
+
         {error && <div style={styles.errorBox}>{error}</div>}
 
         <form onSubmit={handleSubmit} style={styles.form}>
@@ -141,7 +160,7 @@ const Login = () => {
           </div>
 
           <button type="submit" style={styles.btnSubmit} disabled={loading}>
-            {loading ? 'Ingresando...' : 'Ingresar al Sistema'}
+            {loading ? 'Ingresando...' : isOnline ? 'Ingresar al Sistema' : 'Ingresar en Modo Local'}
           </button>
         </form>
       </div>
@@ -194,6 +213,16 @@ const styles = {
     margin: '4px 0 0 0',
     fontSize: '0.85rem',
     color: '#64748b'
+  },
+  offlineNotice: {
+    backgroundColor: '#fffbeb',
+    color: '#92400e',
+    padding: '10px',
+    borderRadius: '6px',
+    fontSize: '0.8rem',
+    marginBottom: '16px',
+    border: '1px solid #fde68a',
+    textAlign: 'left'
   },
   form: {
     display: 'flex',
