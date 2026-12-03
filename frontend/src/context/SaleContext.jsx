@@ -4,6 +4,7 @@ export const SaleContext = createContext();
 
 const OFFLINE_QUEUE_KEY = 'mg_offline_orders_queue';
 const SALES_CACHE_KEY = 'mg_cached_sales';
+const DELETED_IDS_KEY = 'mg_deleted_sale_ids';
 
 const BACKEND_URL = 'https://panaderia-2syo.onrender.com';
 const BASE_URL =
@@ -11,11 +12,36 @@ const BASE_URL =
   (window.location.hostname === 'localhost' ? 'http://localhost:5000' : BACKEND_URL);
 const API_URL = BASE_URL.replace(/\/+$/, '');
 
+const getDeletedSaleIds = () => {
+  try {
+    const raw = localStorage.getItem(DELETED_IDS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+  } catch {
+    return new Set();
+  }
+};
+
+const addDeletedSaleId = (saleId) => {
+  if (!saleId) return;
+  const set = getDeletedSaleIds();
+  set.add(String(saleId));
+  try {
+    localStorage.setItem(DELETED_IDS_KEY, JSON.stringify(Array.from(set)));
+  } catch (e) {
+    console.warn('No se pudo guardar ID de venta eliminada:', e);
+  }
+};
+
 export const SaleProvider = ({ children }) => {
   const [sales, setSales] = useState(() => {
     try {
       const cached = localStorage.getItem(SALES_CACHE_KEY);
-      return cached ? JSON.parse(cached) : [];
+      const parsed = cached ? JSON.parse(cached) : [];
+      const deletedSet = getDeletedSaleIds();
+      return Array.isArray(parsed)
+        ? parsed.filter((s) => !deletedSet.has(String(s._id || s.id || '')))
+        : [];
     } catch {
       return [];
     }
@@ -45,35 +71,49 @@ export const SaleProvider = ({ children }) => {
 
   useEffect(() => {
     try {
-      localStorage.setItem(SALES_CACHE_KEY, JSON.stringify(sales));
+      const deletedSet = getDeletedSaleIds();
+      const sanitized = sales.filter((s) => !deletedSet.has(String(s._id || s.id || '')));
+      localStorage.setItem(SALES_CACHE_KEY, JSON.stringify(sanitized));
     } catch (e) {
       console.warn('No se pudo cachear ventas localmente:', e);
     }
   }, [sales]);
 
   const mergeSalesWithoutLosingLocal = useCallback((serverList = [], currentList = []) => {
+    const deletedSet = getDeletedSaleIds();
+    const cleanServerList = serverList.filter(
+      (s) => !deletedSet.has(String(s._id || s.id || '')) && s.status !== 'cancelled'
+    );
+
     const pendingQueue = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
-    const pendingDisplaySales = pendingQueue.map((item) => ({
-      ...item.displaySale,
-      isOfflinePending: true
-    }));
+    const pendingDisplaySales = pendingQueue
+      .filter((item) => {
+        const lid = String(item.localId || '');
+        const did = String(item.displaySale?._id || item.displaySale?.id || '');
+        return !deletedSet.has(lid) && !deletedSet.has(did);
+      })
+      .map((item) => ({
+        ...item.displaySale,
+        isOfflinePending: true
+      }));
 
     const serverIds = new Set(
-      serverList.map((s) => String(s._id || s.id || '')).filter(Boolean)
+      cleanServerList.map((s) => String(s._id || s.id || '')).filter(Boolean)
     );
 
     // Conservar ventas locales que aún no estén en el servidor (por ej. offline o recién creadas)
     const localOnlySales = currentList.filter((s) => {
       const id = String(s._id || s.id || '');
+      if (!id || deletedSet.has(id) || s.status === 'cancelled') return false;
       const isPendingInQueue = pendingDisplaySales.some((p) => String(p._id || p.id) === id);
       if (isPendingInQueue) return false;
       return id.startsWith('SALE-LOCAL-') || id.startsWith('SALE-') || !serverIds.has(id);
     });
 
     const mapById = new Map();
-    [...pendingDisplaySales, ...localOnlySales, ...serverList].forEach((sale, idx) => {
+    [...pendingDisplaySales, ...localOnlySales, ...cleanServerList].forEach((sale, idx) => {
       const key = String(sale._id || sale.id || `temp-${idx}`);
-      if (!mapById.has(key)) {
+      if (!deletedSet.has(key) && !mapById.has(key)) {
         mapById.set(key, sale);
       }
     });
@@ -137,10 +177,17 @@ export const SaleProvider = ({ children }) => {
     setIsSyncing(true);
     const storedUser = JSON.parse(localStorage.getItem('mg_user') || 'null');
     const token = storedUser?.token || localStorage.getItem('mg_token');
+    const deletedSet = getDeletedSaleIds();
     const remainingQueue = [];
     const syncedLocalIds = new Set();
 
     for (const entry of queue) {
+      const lid = String(entry.localId || '');
+      const did = String(entry.displaySale?._id || entry.displaySale?.id || '');
+      if (deletedSet.has(lid) || deletedSet.has(did)) {
+        continue;
+      }
+
       try {
         const response = await fetch(`${API_URL}/api/orders`, {
           method: 'POST',
@@ -167,7 +214,6 @@ export const SaleProvider = ({ children }) => {
     localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remainingQueue));
     setPendingOfflineCount(remainingQueue.length);
 
-    // Quitar marca isOfflinePending de las ventas que ya subieron correctamente
     if (syncedLocalIds.size > 0) {
       setSales((prev) =>
         prev.map((s) => {
@@ -384,32 +430,74 @@ export const SaleProvider = ({ children }) => {
   };
 
   const deleteSale = async (saleId) => {
-    setSales((prev) => prev.filter((s) => (s._id || s.id) !== saleId));
+    const targetId = String(saleId);
+    addDeletedSaleId(targetId);
+
+    setSales((prev) => {
+      const updated = prev.filter((s) => String(s._id || s.id) !== targetId);
+      try {
+        localStorage.setItem(SALES_CACHE_KEY, JSON.stringify(updated));
+      } catch {}
+      return updated;
+    });
+
     const currentQueue = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
-    const filteredQueue = currentQueue.filter((item) => item.localId !== saleId);
+    const filteredQueue = currentQueue.filter(
+      (item) =>
+        String(item.localId) !== targetId &&
+        String(item.displaySale?._id || item.displaySale?.id) !== targetId
+    );
     if (filteredQueue.length !== currentQueue.length) {
       localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(filteredQueue));
       setPendingOfflineCount(filteredQueue.length);
     }
+
+    const isMongoId = /^[a-f\d]{24}$/i.test(targetId);
+    if (navigator.onLine && isMongoId) {
+      try {
+        const storedUser = JSON.parse(localStorage.getItem('mg_user') || 'null');
+        const token = storedUser?.token || localStorage.getItem('mg_token');
+
+        const res = await fetch(`${API_URL}/api/orders/${targetId}`, {
+          method: 'DELETE',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          }
+        });
+
+        if (!res.ok) {
+          console.warn('No se pudo eliminar la orden en el servidor (status ' + res.status + ')');
+        }
+      } catch (err) {
+        console.warn('Sin conexión al eliminar en servidor, queda bloqueada localmente:', err);
+      }
+    }
+
     return { success: true };
   };
 
+  const deletedSet = getDeletedSaleIds();
+  const visibleSales = sales.filter(
+    (s) => !deletedSet.has(String(s._id || s.id || '')) && s.status !== 'cancelled'
+  );
+
   // Mostrar las ventas de la sesión activa más las ventas locales/pendientes del turno
   const currentTurnSales = currentSession
-    ? sales.filter(
+    ? visibleSales.filter(
         (s) =>
           !s.cashSessionId ||
           s.cashSessionId === currentSession.id ||
           s.isOfflinePending ||
           String(s._id || s.id || '').startsWith('SALE-LOCAL-')
       )
-    : sales;
+    : visibleSales;
 
   return (
     <SaleContext.Provider
       value={{
         sales: currentTurnSales,
-        allSales: sales,
+        allSales: visibleSales,
         cashSessions,
         currentSession,
         openCashSession,

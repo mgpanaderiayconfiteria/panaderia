@@ -6,7 +6,11 @@ import ProductsManager from '../components/ProductsManager';
 import SuppliersManager from '../components/SuppliersManager';
 import AnalyticsModal from '../components/AnalyticsModal';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+const BACKEND_URL = 'https://panaderia-2syo.onrender.com';
+const BASE_URL =
+  import.meta.env.VITE_API_URL ||
+  (window.location.hostname === 'localhost' ? 'http://localhost:5000' : BACKEND_URL);
+const API_URL = BASE_URL.replace(/\/+$/, '');
 
 // Función auxiliar para obtener la fecha YYYY-MM-DD ajustada a la hora local argentina con fallback seguro
 const getLocalDateString = (dateInput = new Date()) => {
@@ -38,9 +42,9 @@ const AdminPanel = () => {
   const [selectedDate, setSelectedDate] = useState(getLocalDateString());
 
   useEffect(() => {
-    fetch(`${API_URL}/api/shifts/waste`)
+    fetch(`${API_URL}/api/shifts/waste`, { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : []))
-      .then((data) => setWasteLogs(data))
+      .then((data) => setWasteLogs(Array.isArray(data) ? data : []))
       .catch((err) => console.error('Error al cargar mermas:', err));
   }, []);
 
@@ -58,6 +62,7 @@ const AdminPanel = () => {
 
     const result = await deleteSale(saleId);
     if (result.success) {
+      if (expandedSaleId === saleId) setExpandedSaleId(null);
       if (fetchProducts) fetchProducts();
       alert('Venta anulada y stock devuelto exitosamente.');
     } else {
@@ -66,8 +71,11 @@ const AdminPanel = () => {
   };
 
   const filteredSales = useMemo(() => {
-    if (!selectedDate) return sales;
-    return sales.filter((sale) => {
+    const activeSales = (Array.isArray(sales) ? sales : []).filter(
+      (sale) => sale && sale.status !== 'cancelled'
+    );
+    if (!selectedDate) return activeSales;
+    return activeSales.filter((sale) => {
       const saleDateStr = getLocalDateString(sale.createdAt || sale.timestamp || Date.now());
       return saleDateStr === selectedDate;
     });
@@ -144,7 +152,6 @@ const AdminPanel = () => {
           const prodId = item.productId || item.product || item.id;
           const qty = parseFloat(item.quantityVal || item.quantity) || 0;
 
-          // Cálculo inteligente de subtotal para el mapa de productos
           let subtotal = 0;
           if (item.subtotal !== undefined && item.subtotal !== null) {
             subtotal = parseFloat(item.subtotal);
@@ -179,7 +186,6 @@ const AdminPanel = () => {
       const unitsSold = realSales.qty;
       const revenue = realSales.revenue;
 
-      // Extraer estructura de costos registrada en el producto
       const cogsUnit = parseFloat(p.cogsUnit || p.cogs || 0);
       const cogsHalfDozen = parseFloat(p.cogsHalfDozen || 0);
       const cogsDozen = parseFloat(p.cogsDozen || 0);
@@ -188,7 +194,6 @@ const AdminPanel = () => {
       let totalCogs = 0;
 
       if (realSales.itemsList && realSales.itemsList.length > 0) {
-        // Calcular costo exacto ítem por ítem en función de cómo se vendió
         realSales.itemsList.forEach((item) => {
           const q = parseFloat(item.quantityVal || item.quantity) || 0;
           const mode = item.mode;
@@ -209,7 +214,6 @@ const AdminPanel = () => {
           }
         });
       } else {
-        // Fallback por estimación si no hay ítems desglosados
         if (p.allowByWeight) {
           totalCogs = (unitsSold / 1000) * (cogsKg || cogsUnit);
         } else {
@@ -248,7 +252,6 @@ const AdminPanel = () => {
 
   return (
     <div style={styles.dashboardContainer}>
-      {/* Se pasa 'sales' completo para que Analytics tenga el historial total mensual */}
       <AnalyticsModal 
         isOpen={showAnalyticsModal}
         onClose={() => setShowAnalyticsModal(false)}
@@ -458,7 +461,7 @@ const AdminPanel = () => {
               <div style={styles.sidebarSection}>
                 {(() => {
                   const lowStockProducts = products.filter((p) => {
-                    if (p.isCombo) return false; // Los combos no llevan stock físico propio
+                    if (p.isCombo) return false;
                     if (p.allowByWeight) return (p.stockGrams || p.stock || 0) <= 2000;
                     return (p.stockUnits || p.stock || 0) <= 5;
                   });
@@ -533,7 +536,6 @@ const AdminPanel = () => {
             )}
           </div>
 
-          {/* CONTENEDOR AGRUPADO EN UN SOLO RENGLÓN */}
           <div style={{ ...styles.card, marginBottom: '20px' }}>
             <div
               onClick={() => setIsAllSalesExpanded(!isAllSalesExpanded)}
@@ -562,7 +564,6 @@ const AdminPanel = () => {
               </div>
             </div>
 
-            {/* LISTADO DE VENTAS */}
             {isAllSalesExpanded && (
               <div style={{ marginTop: '15px', borderTop: '1px solid #e2e8f0', paddingTop: '15px' }}>
                 <p style={{ fontSize: '0.75rem', color: '#64748b', margin: '0 0 12px 0' }}>
@@ -593,7 +594,6 @@ const AdminPanel = () => {
                             transition: 'background-color 0.15s ease'
                           }}
                         >
-                          {/* RENGLÓN INDIVIDUAL */}
                           <div
                             onClick={() => toggleExpandSale(saleId)}
                             style={{
@@ -652,7 +652,6 @@ const AdminPanel = () => {
                             </div>
                           </div>
 
-                          {/* DETALLE INDIVIDUAL DE LA VENTA */}
                           {isExpanded && (
                             <div
                               style={{
