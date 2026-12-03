@@ -55,6 +55,36 @@ const deductProductStock = async (product, quantityToDeduct, mode = 'unit') => {
   await product.save();
 };
 
+// Función auxiliar para restaurar stock al anular/eliminar una orden (sin disparar alerta de stock bajo)
+const restoreProductStock = async (product, quantityToRestore, mode = 'unit') => {
+  if (!product || product.isCombo) return;
+
+  const qty = parseFloat(quantityToRestore) || 0;
+  if (qty <= 0) return;
+
+  if (mode === 'weight' || mode === 'kg') {
+    product.stockGrams = (product.stockGrams || 0) + qty;
+    product.stock = product.stockGrams;
+    if (product.minStockGrams > 0 && product.stockGrams > product.minStockGrams) {
+      product.alertSent = false;
+    }
+  } else if (mode === 'porcion') {
+    product.stockPorciones = (product.stockPorciones || 0) + qty;
+    product.stock = product.stockPorciones;
+    if (product.minStockPorciones > 0 && product.stockPorciones > product.minStockPorciones) {
+      product.alertSent = false;
+    }
+  } else {
+    product.stockUnits = (product.stockUnits || 0) + qty;
+    product.stock = product.stockUnits;
+    if (product.minStockUnits > 0 && product.stockUnits > product.minStockUnits) {
+      product.alertSent = false;
+    }
+  }
+
+  await product.save();
+};
+
 // 1. Crear una nueva orden / venta
 const createOrder = async (req, res) => {
   try {
@@ -164,9 +194,10 @@ const createOrder = async (req, res) => {
     }
 
     const employeeName = employee || (req.user ? req.user.name : 'Empleado Caja');
-    const parsedCreatedAt = createdAt && !Number.isNaN(new Date(createdAt).getTime())
-      ? new Date(createdAt)
-      : new Date();
+    const parsedCreatedAt =
+      createdAt && !Number.isNaN(new Date(createdAt).getTime())
+        ? new Date(createdAt)
+        : new Date();
 
     const orderPayload = {
       items: formattedItems,
@@ -374,10 +405,57 @@ const cancelOrder = async (req, res) => {
   }
 };
 
+const deleteOrder = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: 'ID de orden no válido' });
+    }
+
+    const order = await Order.findById(id);
+    if (!order) {
+      return res.status(404).json({ message: 'Orden no encontrada' });
+    }
+
+    if (order.status !== 'cancelled' && Array.isArray(order.items)) {
+      for (const item of order.items) {
+        if (!item.product) continue;
+        const product = await Product.findById(item.product);
+        if (!product) continue;
+
+        const qty = parseFloat(item.quantity) || 0;
+        if (product.isCombo && Array.isArray(product.comboItems) && product.comboItems.length > 0) {
+          for (const comp of product.comboItems) {
+            if (!comp.product) continue;
+            const componentProduct = await Product.findById(comp.product);
+            if (componentProduct) {
+              const totalToRestore = (parseFloat(comp.quantity) || 0) * qty;
+              await restoreProductStock(componentProduct, totalToRestore, comp.mode || 'unit');
+            }
+          }
+          product.salesCount = Math.max(0, (product.salesCount || 0) - qty);
+          await product.save();
+        } else {
+          product.salesCount = Math.max(0, (product.salesCount || 0) - qty);
+          await restoreProductStock(product, qty, item.mode);
+        }
+      }
+    }
+
+    await Order.findByIdAndDelete(id);
+
+    return res.status(200).json({ message: 'Orden eliminada y stock restaurado con éxito', id });
+  } catch (error) {
+    console.error('❌ Error al eliminar la orden:', error);
+    return res.status(500).json({ message: 'Error al eliminar la orden', error: error.message });
+  }
+};
+
 module.exports = {
   createOrder,
   getOrders,
   getOrderById,
   getDailySummary,
-  cancelOrder
+  cancelOrder,
+  deleteOrder
 };
