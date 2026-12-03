@@ -5,6 +5,12 @@ export const SaleContext = createContext();
 const OFFLINE_QUEUE_KEY = 'mg_offline_orders_queue';
 const SALES_CACHE_KEY = 'mg_cached_sales';
 
+const BACKEND_URL = 'https://panaderia-2syo.onrender.com';
+const BASE_URL =
+  import.meta.env.VITE_API_URL ||
+  (window.location.hostname === 'localhost' ? 'http://localhost:5000' : BACKEND_URL);
+const API_URL = BASE_URL.replace(/\/+$/, '');
+
 export const SaleProvider = ({ children }) => {
   const [sales, setSales] = useState(() => {
     try {
@@ -33,13 +39,10 @@ export const SaleProvider = ({ children }) => {
     return savedState ? JSON.parse(savedState) : false;
   });
 
-  const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
-
   useEffect(() => {
     localStorage.setItem('mg_cash_discount_active', JSON.stringify(isCashDiscountActive));
   }, [isCashDiscountActive]);
 
-  // Persistir ventas en caché local para que no se pierdan al refrescar sin señal
   useEffect(() => {
     try {
       localStorage.setItem(SALES_CACHE_KEY, JSON.stringify(sales));
@@ -48,52 +51,94 @@ export const SaleProvider = ({ children }) => {
     }
   }, [sales]);
 
+  const mergeSalesWithoutLosingLocal = useCallback((serverList = [], currentList = []) => {
+    const pendingQueue = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
+    const pendingDisplaySales = pendingQueue.map((item) => ({
+      ...item.displaySale,
+      isOfflinePending: true
+    }));
+
+    const serverIds = new Set(
+      serverList.map((s) => String(s._id || s.id || '')).filter(Boolean)
+    );
+
+    // Conservar ventas locales que aún no estén en el servidor (por ej. offline o recién creadas)
+    const localOnlySales = currentList.filter((s) => {
+      const id = String(s._id || s.id || '');
+      const isPendingInQueue = pendingDisplaySales.some((p) => String(p._id || p.id) === id);
+      if (isPendingInQueue) return false;
+      return id.startsWith('SALE-LOCAL-') || id.startsWith('SALE-') || !serverIds.has(id);
+    });
+
+    const mapById = new Map();
+    [...pendingDisplaySales, ...localOnlySales, ...serverList].forEach((sale, idx) => {
+      const key = String(sale._id || sale.id || `temp-${idx}`);
+      if (!mapById.has(key)) {
+        mapById.set(key, sale);
+      }
+    });
+
+    return Array.from(mapById.values());
+  }, []);
+
   const fetchSales = useCallback(async () => {
     if (!navigator.onLine) return;
 
     setLoading(true);
     try {
-      const storedUser = JSON.parse(localStorage.getItem('mg_user'));
-      const token = storedUser?.token;
+      const storedUser = JSON.parse(localStorage.getItem('mg_user') || 'null');
+      const token = storedUser?.token || localStorage.getItem('mg_token');
 
       const response = await fetch(`${API_URL}/api/orders`, {
+        cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
         }
       });
 
       if (response.ok) {
-        const serverData = await response.json();
-        // Mantener visibles las ventas offline que todavía estén en cola pendiente
-        const pendingQueue = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
-        const pendingDisplaySales = pendingQueue.map((item) => item.displaySale);
-        setSales([...pendingDisplaySales, ...serverData]);
+        const rawData = await response.json();
+        const serverData = Array.isArray(rawData)
+          ? rawData
+          : Array.isArray(rawData?.orders)
+          ? rawData.orders
+          : Array.isArray(rawData?.data)
+          ? rawData.data
+          : [];
+
+        setSales((prev) => mergeSalesWithoutLosingLocal(serverData, prev));
       }
     } catch (error) {
-      console.warn('Sin conexión para traer ventas del servidor, usando copia local:', error);
+      console.warn('Sin conexión o error al traer ventas del servidor, manteniendo copia local:', error);
     } finally {
       setLoading(false);
     }
-  }, [API_URL]);
+  }, [mergeSalesWithoutLosingLocal]);
 
-  // Sincronización automática de ventas acumuladas sin internet
   const syncOfflineSales = useCallback(async () => {
     if (!navigator.onLine) return;
 
     const rawQueue = localStorage.getItem(OFFLINE_QUEUE_KEY);
     if (!rawQueue) return;
 
-    const queue = JSON.parse(rawQueue);
-    if (queue.length === 0) {
+    let queue = [];
+    try {
+      queue = JSON.parse(rawQueue);
+    } catch {
+      queue = [];
+    }
+
+    if (!Array.isArray(queue) || queue.length === 0) {
       setPendingOfflineCount(0);
       return;
     }
 
     setIsSyncing(true);
-    const storedUser = JSON.parse(localStorage.getItem('mg_user'));
-    const token = storedUser?.token;
+    const storedUser = JSON.parse(localStorage.getItem('mg_user') || 'null');
+    const token = storedUser?.token || localStorage.getItem('mg_token');
     const remainingQueue = [];
+    const syncedLocalIds = new Set();
 
     for (const entry of queue) {
       try {
@@ -101,31 +146,41 @@ export const SaleProvider = ({ children }) => {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
           },
           body: JSON.stringify(entry.payload)
         });
 
-        if (!response.ok) {
+        if (response.ok) {
+          syncedLocalIds.add(entry.localId);
+        } else {
+          const errText = await response.text().catch(() => '');
+          console.warn('No se pudo subir venta offline (status ' + response.status + '):', errText);
           remainingQueue.push(entry);
         }
       } catch (err) {
-        // Sigue sin conexión estable, conservar en cola
+        console.warn('Error de red al sincronizar venta offline, se reintentará:', err);
         remainingQueue.push(entry);
       }
     }
 
     localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remainingQueue));
     setPendingOfflineCount(remainingQueue.length);
-    setIsSyncing(false);
 
-    // Si se sincronizaron todas o algunas, refrescar datos reales del servidor
-    if (remainingQueue.length < queue.length) {
+    // Quitar marca isOfflinePending de las ventas que ya subieron correctamente
+    if (syncedLocalIds.size > 0) {
+      setSales((prev) =>
+        prev.map((s) => {
+          const id = s._id || s.id;
+          return syncedLocalIds.has(id) ? { ...s, isOfflinePending: false } : s;
+        })
+      );
       await fetchSales();
     }
-  }, [API_URL, fetchSales]);
 
-  // Carga inicial de sesiones de caja + escucha de reconexión a internet
+    setIsSyncing(false);
+  }, [fetchSales]);
+
   useEffect(() => {
     const storedSessions = localStorage.getItem('mg_cash_sessions');
     if (storedSessions) {
@@ -160,8 +215,6 @@ export const SaleProvider = ({ children }) => {
     localStorage.removeItem(SALES_CACHE_KEY);
   };
 
-  // === MÉTODOS DE GESTIÓN DE SESIÓN DE CAJA (ARQUEOS) ===
-
   const openCashSession = (initialAmount, user) => {
     const newSession = {
       id: `SESS-${Date.now()}`,
@@ -188,8 +241,13 @@ export const SaleProvider = ({ children }) => {
   const closeCashSession = (actualAmount, user) => {
     if (!currentSession) return null;
 
-    const currentSales = sales.filter((s) => s.cashSessionId === currentSession.id || s.status === 'completed');
-    const totalSalesAmount = currentSales.reduce((acc, curr) => acc + (parseFloat(curr.total) || 0), 0);
+    const currentSales = sales.filter(
+      (s) => s.cashSessionId === currentSession.id || s.status === 'completed'
+    );
+    const totalSalesAmount = currentSales.reduce(
+      (acc, curr) => acc + (parseFloat(curr.total) || 0),
+      0
+    );
     const expected = currentSession.initialAmount + totalSalesAmount;
     const actual = parseFloat(actualAmount) || 0;
 
@@ -205,7 +263,9 @@ export const SaleProvider = ({ children }) => {
       status: 'closed'
     };
 
-    const updatedSessions = cashSessions.map((s) => (s.id === currentSession.id ? closedSession : s));
+    const updatedSessions = cashSessions.map((s) =>
+      s.id === currentSession.id ? closedSession : s
+    );
     setCashSessions(updatedSessions);
     setCurrentSession(null);
     localStorage.setItem('mg_cash_sessions', JSON.stringify(updatedSessions));
@@ -216,13 +276,15 @@ export const SaleProvider = ({ children }) => {
   };
 
   const saveOfflineEntry = (payload, saleData, activeSessionId, paymentMethodClean) => {
-    const subtotal = saleData.subtotal || saleData.total || 0;
-    const discountAmount = (isCashDiscountActive && paymentMethodClean === 'efectivo') ? subtotal * 0.10 : 0;
-    const totalFinal = saleData.total || (subtotal - discountAmount);
+    const subtotal = parseFloat(saleData.subtotal ?? saleData.total ?? 0) || 0;
+    const discountAmount =
+      isCashDiscountActive && paymentMethodClean === 'efectivo' ? subtotal * 0.1 : 0;
+    const totalFinal =
+      parseFloat(saleData.total) > 0 ? parseFloat(saleData.total) : subtotal - discountAmount;
     const nowIso = new Date().toISOString();
 
     const fallbackSale = {
-      _id: `SALE-LOCAL-${Date.now()}`,
+      _id: `SALE-LOCAL-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       id: `SALE-${Date.now()}`,
       cashSessionId: activeSessionId,
       createdAt: nowIso,
@@ -234,8 +296,8 @@ export const SaleProvider = ({ children }) => {
       cashier: payload.employee,
       items: saleData.items || [],
       paymentMethod: paymentMethodClean,
-      subtotal: subtotal,
-      discountAmount: discountAmount,
+      subtotal,
+      discountAmount,
       total: totalFinal,
       paidAmount: saleData.paidAmount || totalFinal,
       changeAmount: saleData.changeAmount || 0,
@@ -262,12 +324,15 @@ export const SaleProvider = ({ children }) => {
 
   const addSale = async (saleData) => {
     const paymentMethodClean = saleData.paymentMethod || 'efectivo';
-    const activeSessionId = currentSession?.id || localStorage.getItem('mg_current_session_id') || `SESS-TEMP-${Date.now()}`;
+    const activeSessionId =
+      currentSession?.id ||
+      localStorage.getItem('mg_current_session_id') ||
+      `SESS-TEMP-${Date.now()}`;
 
     const payload = {
       items: saleData.items || [],
       paymentMethod: paymentMethodClean,
-      isCashDiscountActive: isCashDiscountActive,
+      isCashDiscountActive,
       paidAmount: saleData.paidAmount,
       changeAmount: saleData.changeAmount || 0,
       seller: saleData.sellerId && saleData.sellerId.length === 24 ? saleData.sellerId : undefined,
@@ -282,20 +347,19 @@ export const SaleProvider = ({ children }) => {
       total: saleData.total || saleData.subtotal || 0
     };
 
-    // Si no hay conexión, guardar directo en la cola local sin esperar timeout
     if (!navigator.onLine) {
       return saveOfflineEntry(payload, saleData, activeSessionId, paymentMethodClean);
     }
 
     try {
-      const storedUser = JSON.parse(localStorage.getItem('mg_user'));
-      const token = storedUser?.token;
+      const storedUser = JSON.parse(localStorage.getItem('mg_user') || 'null');
+      const token = storedUser?.token || localStorage.getItem('mg_token');
 
       const response = await fetch(`${API_URL}/api/orders`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
         },
         body: JSON.stringify(payload)
       });
@@ -304,9 +368,9 @@ export const SaleProvider = ({ children }) => {
         const createdOrder = await response.json();
         const formattedOrder = {
           ...createdOrder,
-          cashSessionId: activeSessionId,
-          paymentMethod: paymentMethodClean,
-          total: parseFloat(createdOrder.total || payload.total) || 0
+          cashSessionId: createdOrder.cashSessionId || activeSessionId,
+          paymentMethod: createdOrder.paymentMethod || paymentMethodClean,
+          total: parseFloat(createdOrder.total ?? payload.total) || 0
         };
         setSales((prev) => [formattedOrder, ...prev]);
         return formattedOrder;
@@ -314,14 +378,13 @@ export const SaleProvider = ({ children }) => {
         throw new Error('Error al registrar orden en backend');
       }
     } catch (error) {
-      console.warn('Registrando venta en cola offline local por corte de señal...');
+      console.warn('Registrando venta en cola offline local por corte de señal o error de red...');
       return saveOfflineEntry(payload, saleData, activeSessionId, paymentMethodClean);
     }
   };
 
   const deleteSale = async (saleId) => {
     setSales((prev) => prev.filter((s) => (s._id || s.id) !== saleId));
-    // Si era una venta pendiente offline, quitarla también de la cola
     const currentQueue = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
     const filteredQueue = currentQueue.filter((item) => item.localId !== saleId);
     if (filteredQueue.length !== currentQueue.length) {
@@ -331,8 +394,15 @@ export const SaleProvider = ({ children }) => {
     return { success: true };
   };
 
+  // Mostrar las ventas de la sesión activa más las ventas locales/pendientes del turno
   const currentTurnSales = currentSession
-    ? sales.filter((s) => s.cashSessionId === currentSession.id)
+    ? sales.filter(
+        (s) =>
+          !s.cashSessionId ||
+          s.cashSessionId === currentSession.id ||
+          s.isOfflinePending ||
+          String(s._id || s.id || '').startsWith('SALE-LOCAL-')
+      )
     : sales;
 
   return (

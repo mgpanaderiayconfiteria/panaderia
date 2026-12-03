@@ -58,13 +58,15 @@ const deductProductStock = async (product, quantityToDeduct, mode = 'unit') => {
 // 1. Crear una nueva orden / venta
 const createOrder = async (req, res) => {
   try {
-    const { 
-      items, 
-      paymentMethod, 
-      isCashDiscountActive, 
-      paidAmount, 
-      seller, 
+    const {
+      items,
+      paymentMethod,
+      isCashDiscountActive,
+      paidAmount,
+      seller,
       employee,
+      cashSessionId,
+      createdAt,
       requiresInvoice,
       clientEmail,
       clientDocType,
@@ -83,7 +85,7 @@ const createOrder = async (req, res) => {
       const quantity = parseFloat(item.quantityVal || item.quantity || 1);
       const unitPrice = parseFloat(item.unitPrice || item.price || 0);
       const mode = item.mode || 'unit';
-      
+
       let itemSubtotal = parseFloat(item.subtotal || 0);
 
       if (!itemSubtotal || itemSubtotal <= 0) {
@@ -162,8 +164,11 @@ const createOrder = async (req, res) => {
     }
 
     const employeeName = employee || (req.user ? req.user.name : 'Empleado Caja');
+    const parsedCreatedAt = createdAt && !Number.isNaN(new Date(createdAt).getTime())
+      ? new Date(createdAt)
+      : new Date();
 
-    const order = new Order({
+    const orderPayload = {
       items: formattedItems,
       subtotal: calculatedSubtotal,
       discountAmount: discountAmount,
@@ -174,10 +179,13 @@ const createOrder = async (req, res) => {
       paymentMethod: method,
       seller: validSeller,
       employee: employeeName,
+      cashSessionId: cashSessionId || null,
       invoice: invoiceInfo,
-      status: 'completed'
-    });
+      status: 'completed',
+      createdAt: parsedCreatedAt
+    };
 
+    const order = new Order(orderPayload);
     const createdOrder = await order.save();
 
     // === DESCUENTO DE STOCK (SOPORTA PRODUCTOS INDIVIDUALES Y COMBOS) ===
@@ -188,7 +196,6 @@ const createOrder = async (req, res) => {
       if (!product) continue;
 
       if (product.isCombo && Array.isArray(product.comboItems) && product.comboItems.length > 0) {
-        // Es un Combo: descontar cada ingrediente proporcionalmente a los combos vendidos
         for (const comp of product.comboItems) {
           if (!comp.product) continue;
           const componentProduct = await Product.findById(comp.product);
@@ -197,11 +204,9 @@ const createOrder = async (req, res) => {
             await deductProductStock(componentProduct, totalQtyToDeduct, comp.mode || 'unit');
           }
         }
-        // Incrementar contador de ventas del combo
         product.salesCount = (product.salesCount || 0) + item.quantity;
         await product.save();
       } else {
-        // Es un producto individual
         product.salesCount = (product.salesCount || 0) + item.quantity;
         await deductProductStock(product, item.quantity, item.mode);
       }
@@ -223,6 +228,7 @@ const createOrder = async (req, res) => {
 
     const responseData = {
       ...orderObj,
+      cashSessionId: orderObj.cashSessionId || cashSessionId || null,
       sellerName: employeeName,
       cashier: employeeName,
       dateStr: createdDate.toLocaleDateString('es-AR'),
@@ -231,12 +237,11 @@ const createOrder = async (req, res) => {
     };
 
     return res.status(201).json(responseData);
-
   } catch (error) {
     console.error('❌ Error al crear la orden:', error);
-    return res.status(500).json({ 
-      message: 'Error interno al procesar el pedido', 
-      error: error.message 
+    return res.status(500).json({
+      message: 'Error interno al procesar el pedido',
+      error: error.message
     });
   }
 };
@@ -261,11 +266,12 @@ const getOrders = async (req, res) => {
       .limit(parseInt(limit))
       .populate('seller', 'name email');
 
-    const formattedOrders = orders.map(ord => {
+    const formattedOrders = orders.map((ord) => {
       const o = ord.toObject();
       const dt = new Date(o.createdAt);
       return {
         ...o,
+        cashSessionId: o.cashSessionId || null,
         sellerName: o.employee || (o.seller ? o.seller.name : 'Empleado Caja'),
         cashier: o.employee || (o.seller ? o.seller.name : 'Empleado Caja'),
         dateStr: dt.toLocaleDateString('es-AR'),
@@ -317,7 +323,7 @@ const getDailySummary = async (req, res) => {
     let digitalSales = 0;
     let totalDiscounts = 0;
 
-    orders.forEach(order => {
+    orders.forEach((order) => {
       totalSales += order.total || 0;
       totalDiscounts += order.discountAmount || 0;
 
