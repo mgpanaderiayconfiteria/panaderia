@@ -1,7 +1,11 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import RegistrarIngresoCaja from './RegistrarIngresoCaja';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+const BACKEND_URL = 'https://panaderia-2syo.onrender.com';
+const BASE_URL =
+  import.meta.env.VITE_API_URL ||
+  (window.location.hostname === 'localhost' ? 'http://localhost:5000' : BACKEND_URL);
+const API_URL = BASE_URL.replace(/\/+$/, '');
 
 const SuppliersManager = () => {
   const [activeSubTab, setActiveSubTab] = useState('expenses'); // 'expenses' | 'suppliers' | 'debts'
@@ -9,6 +13,7 @@ const SuppliersManager = () => {
   const [expenses, setExpenses] = useState([]);
   const [purchases, setPurchases] = useState([]);
   const [editingTransaction, setEditingTransaction] = useState(null);
+  const [isLoadingData, setIsLoadingData] = useState(false);
 
   // Buscador rápido para localizar facturas por proveedor o N° Remito/Factura
   const [searchFilter, setSearchFilter] = useState('');
@@ -21,20 +26,14 @@ const SuppliersManager = () => {
     supplierId: '',
     description: '',
     amount: '',
-    paymentMethod: 'transferencia', // 'efectivo' | 'transferencia' | 'cheque'
+    paymentMethod: 'transferencia', // 'efectivo' | 'transferencia'
     invoiceNumber: '',
     category: 'Materia Prima'
   });
 
-  useEffect(() => {
-    fetchSuppliers();
-    fetchExpenses();
-    fetchPurchases();
-  }, []);
-
   const fetchSuppliers = async () => {
     try {
-      const res = await fetch(`${API_URL}/api/suppliers`);
+      const res = await fetch(`${API_URL}/api/suppliers`, { cache: 'no-store' });
       if (res.ok) setSuppliers(await res.json());
     } catch (err) {
       console.error('Error cargando proveedores:', err);
@@ -43,7 +42,7 @@ const SuppliersManager = () => {
 
   const fetchExpenses = async () => {
     try {
-      const res = await fetch(`${API_URL}/api/expenses`);
+      const res = await fetch(`${API_URL}/api/expenses`, { cache: 'no-store' });
       if (res.ok) setExpenses(await res.json());
     } catch (err) {
       console.error('Error cargando egresos:', err);
@@ -52,12 +51,22 @@ const SuppliersManager = () => {
 
   const fetchPurchases = async () => {
     try {
-      const res = await fetch(`${API_URL}/api/purchase-transactions`);
+      const res = await fetch(`${API_URL}/api/purchase-transactions`, { cache: 'no-store' });
       if (res.ok) setPurchases(await res.json());
     } catch (err) {
       console.error('Error cargando compras:', err);
     }
   };
+
+  const refreshAll = async () => {
+    setIsLoadingData(true);
+    await Promise.all([fetchSuppliers(), fetchExpenses(), fetchPurchases()]);
+    setIsLoadingData(false);
+  };
+
+  useEffect(() => {
+    refreshAll();
+  }, []);
 
   const handleAddSupplier = async (e) => {
     e.preventDefault();
@@ -70,7 +79,10 @@ const SuppliersManager = () => {
       if (res.ok) {
         alert('Proveedor registrado correctamente.');
         setSupplierForm({ name: '', cuit: '', phone: '', category: '' });
-        fetchSuppliers();
+        await fetchSuppliers();
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        alert(errData.message || 'Error al registrar proveedor');
       }
     } catch (err) {
       alert('Error al registrar proveedor');
@@ -79,17 +91,37 @@ const SuppliersManager = () => {
 
   const handleAddExpense = async (e) => {
     e.preventDefault();
+    const selectedSup = suppliers.find((s) => (s._id || s.id) === expenseForm.supplierId);
+    const payload = {
+      ...expenseForm,
+      supplierName: selectedSup?.name || selectedSup?.companyName || 'Gasto General',
+      amount: parseFloat(expenseForm.amount) || 0
+    };
+
     try {
       const res = await fetch(`${API_URL}/api/expenses`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(expenseForm)
+        body: JSON.stringify(payload)
       });
       if (res.ok) {
+        const created = await res.json().catch(() => null);
+        if (created && (created._id || created.id)) {
+          setExpenses((prev) => [created, ...prev]);
+        }
         alert('Egreso / Factura registrada con éxito.');
-        setExpenseForm({ supplierId: '', description: '', amount: '', paymentMethod: 'transferencia', invoiceNumber: '', category: 'Materia Prima' });
-        fetchExpenses();
-        fetchPurchases();
+        setExpenseForm({
+          supplierId: '',
+          description: '',
+          amount: '',
+          paymentMethod: 'transferencia',
+          invoiceNumber: '',
+          category: 'Materia Prima'
+        });
+        await Promise.all([fetchExpenses(), fetchPurchases()]);
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        alert(errData.message || 'Error al registrar el egreso');
       }
     } catch (err) {
       alert('Error al registrar el egreso');
@@ -105,13 +137,49 @@ const SuppliersManager = () => {
         headers: { 'Content-Type': 'application/json' }
       });
       if (res.ok) {
+        setPurchases((prev) =>
+          prev.map((p) =>
+            (p._id || p.id) === purchaseId ? { ...p, isPaid: true, paymentMethod: 'Efectivo' } : p
+          )
+        );
         alert('Ingreso marcado como pagado.');
-        fetchPurchases();
+        await fetchPurchases();
       }
     } catch (err) {
       alert('Error al actualizar el estado de pago');
     }
   };
+
+  // Combinar compras/ingresos y egresos para que no quede oculto lo cargado en ningún formulario
+  const combinedHistory = useMemo(() => {
+    const purchaseIds = new Set(purchases.map((p) => String(p._id || p.id)));
+    const normalizedExpenses = expenses
+      .filter((ex) => !purchaseIds.has(String(ex._id || ex.id)))
+      .map((ex) => {
+        const supObj = suppliers.find((s) => String(s._id || s.id) === String(ex.supplierId));
+        return {
+          _id: ex._id || ex.id,
+          createdAt: ex.createdAt || ex.date,
+          supplierName: ex.supplierName || supObj?.name || ex.description || 'Gasto General',
+          invoiceNumber: ex.invoiceNumber || '-',
+          paymentMethod: ex.paymentMethod || 'transferencia',
+          totalAmount: parseFloat(ex.amount ?? ex.totalAmount ?? 0) || 0,
+          sourceType: 'expense',
+          description: ex.description
+        };
+      });
+
+    const normalizedPurchases = purchases.map((p) => ({
+      ...p,
+      sourceType: 'purchase'
+    }));
+
+    return [...normalizedPurchases, ...normalizedExpenses].sort((a, b) => {
+      const timeA = new Date(a.createdAt || 0).getTime();
+      const timeB = new Date(b.createdAt || 0).getTime();
+      return timeB - timeA;
+    });
+  }, [purchases, expenses, suppliers]);
 
   // Agrupación de saldos pendientes por proveedor
   const getSupplierDebts = () => {
@@ -122,10 +190,10 @@ const SuppliersManager = () => {
       if (!summary[supName]) {
         summary[supName] = { totalPurchased: 0, totalPending: 0, pendingCount: 0 };
       }
-      summary[supName].totalPurchased += p.totalAmount || 0;
+      summary[supName].totalPurchased += parseFloat(p.totalAmount) || 0;
 
       if (p.paymentMethod === 'Pendiente' || p.isPaid === false) {
-        summary[supName].totalPending += p.totalAmount || 0;
+        summary[supName].totalPending += parseFloat(p.totalAmount) || 0;
         summary[supName].pendingCount += 1;
       }
     });
@@ -139,16 +207,17 @@ const SuppliersManager = () => {
   const supplierDebts = getSupplierDebts();
   const totalDebtAll = supplierDebts.reduce((acc, curr) => acc + curr.totalPending, 0);
 
-  // Filtrado dinámico de compras e ingresos por el campo de búsqueda
-  const filteredPurchases = useMemo(() => {
-    if (!searchFilter.trim()) return purchases;
+  // Filtrado dinámico de facturas/ingresos por el campo de búsqueda
+  const filteredHistory = useMemo(() => {
+    if (!searchFilter.trim()) return combinedHistory;
     const term = searchFilter.toLowerCase();
-    return purchases.filter((p) => {
+    return combinedHistory.filter((p) => {
       const supplierName = (p.supplierName || '').toLowerCase();
       const invoiceNumber = (p.invoiceNumber || '').toLowerCase();
-      return supplierName.includes(term) || invoiceNumber.includes(term);
+      const description = (p.description || '').toLowerCase();
+      return supplierName.includes(term) || invoiceNumber.includes(term) || description.includes(term);
     });
-  }, [purchases, searchFilter]);
+  }, [combinedHistory, searchFilter]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -167,7 +236,7 @@ const SuppliersManager = () => {
               cursor: 'pointer'
             }}
           >
-            🧾 Facturas y Gastos
+            🧾 Facturas y Gastos ({filteredHistory.length})
           </button>
           <button
             onClick={() => setActiveSubTab('debts')}
@@ -199,32 +268,50 @@ const SuppliersManager = () => {
           </button>
         </div>
 
-        {/* Buscador inteligente de comprobantes */}
-        {(activeSubTab === 'expenses' || activeSubTab === 'debts') && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <span style={{ fontSize: '0.8rem', fontWeight: 'bold', color: '#475569' }}>🔍 Buscar Factura:</span>
-            <input
-              type="text"
-              placeholder="Proveedor o N° Remito..."
-              value={searchFilter}
-              onChange={(e) => setSearchFilter(e.target.value)}
-              style={{ padding: '6px 10px', borderRadius: '4px', border: '1px solid #cbd5e1', fontSize: '0.8rem' }}
-            />
-            {searchFilter && (
-              <button
-                onClick={() => setSearchFilter('')}
-                style={{ background: '#e2e8f0', border: 'none', padding: '6px 8px', borderRadius: '4px', cursor: 'pointer', fontSize: '0.75rem' }}
-              >
-                Limpiar
-              </button>
-            )}
-          </div>
-        )}
+        {/* Buscador inteligente y botón refrescar */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <button
+            onClick={refreshAll}
+            disabled={isLoadingData}
+            style={{
+              backgroundColor: '#0284c7',
+              color: '#fff',
+              border: 'none',
+              padding: '6px 12px',
+              borderRadius: '4px',
+              cursor: 'pointer',
+              fontSize: '0.78rem',
+              fontWeight: 'bold'
+            }}
+          >
+            {isLoadingData ? 'Actualizando...' : '🔄 Actualizar Listado'}
+          </button>
+
+          {(activeSubTab === 'expenses' || activeSubTab === 'debts') && (
+            <>
+              <span style={{ fontSize: '0.8rem', fontWeight: 'bold', color: '#475569' }}>🔍 Buscar Factura:</span>
+              <input
+                type="text"
+                placeholder="Proveedor o N° Remito..."
+                value={searchFilter}
+                onChange={(e) => setSearchFilter(e.target.value)}
+                style={{ padding: '6px 10px', borderRadius: '4px', border: '1px solid #cbd5e1', fontSize: '0.8rem' }}
+              />
+              {searchFilter && (
+                <button
+                  onClick={() => setSearchFilter('')}
+                  style={{ background: '#e2e8f0', border: 'none', padding: '6px 8px', borderRadius: '4px', cursor: 'pointer', fontSize: '0.75rem' }}
+                >
+                  Limpiar
+                </button>
+              )}
+            </>
+          )}
+        </div>
       </div>
 
       {activeSubTab === 'debts' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-          {/* Tarjeta Resumen General */}
           <div style={styles.card}>
             <h2 style={styles.cardTitle}>RESUMEN DE DEUDAS POR PROVEEDOR</h2>
             <table style={styles.table}>
@@ -251,7 +338,6 @@ const SuppliersManager = () => {
             </table>
           </div>
 
-          {/* Historial Individual de Ingresos Pendientes / A Cuenta */}
           <div style={styles.card}>
             <h2 style={styles.cardTitle}>DETALLE DE INGRESOS A CUENTA (PENDIENTES DE PAGO HISTÓRICOS)</h2>
             <table style={styles.table}>
@@ -266,8 +352,8 @@ const SuppliersManager = () => {
                 </tr>
               </thead>
               <tbody>
-                {filteredPurchases
-                  .filter((p) => p.paymentMethod === 'Pendiente' || p.isPaid === false)
+                {filteredHistory
+                  .filter((p) => p.sourceType === 'purchase' && (p.paymentMethod === 'Pendiente' || p.isPaid === false))
                   .map((p) => (
                     <tr key={p._id || p.id} style={styles.trBody}>
                       <td style={styles.td}>{new Date(p.createdAt || Date.now()).toLocaleDateString('es-AR')}</td>
@@ -422,6 +508,7 @@ const SuppliersManager = () => {
 
             <input
               type="number"
+              step="0.01"
               placeholder="Monto ($)"
               value={expenseForm.amount}
               onChange={(e) => setExpenseForm({ ...expenseForm, amount: e.target.value })}
@@ -435,18 +522,20 @@ const SuppliersManager = () => {
               style={styles.input}
             >
               <option value="transferencia">Transferencia</option>
-              <option value="efectivo">Efectivo </option>
+              <option value="efectivo">Efectivo</option>
             </select>
 
             <button type="submit" style={styles.btnPrimary}>Asentar Egreso</button>
           </form>
 
-          <h2 style={{ ...styles.cardTitle, marginTop: '20px' }}>HISTORIAL COMPLETO DE FACTURAS, INGRESOS Y COMPRAS</h2>
+          <h2 style={{ ...styles.cardTitle, marginTop: '20px' }}>
+            HISTORIAL COMPLETO DE FACTURAS, INGRESOS Y COMPRAS ({filteredHistory.length})
+          </h2>
           <table style={styles.table}>
             <thead>
               <tr style={styles.trHead}>
                 <th style={styles.th}>Fecha</th>
-                <th style={styles.th}>Proveedor</th>
+                <th style={styles.th}>Proveedor / Detalle</th>
                 <th style={styles.th}>N° Comprobante</th>
                 <th style={styles.th}>Medio Pago</th>
                 <th style={styles.th}>Monto Total ($)</th>
@@ -454,31 +543,38 @@ const SuppliersManager = () => {
               </tr>
             </thead>
             <tbody>
-              {filteredPurchases.map((p) => (
+              {filteredHistory.map((p) => (
                 <tr key={p._id || p.id} style={styles.trBody}>
                   <td style={styles.td}>{new Date(p.createdAt || Date.now()).toLocaleDateString('es-AR')}</td>
-                  <td style={styles.td}><strong>{p.supplierName}</strong></td>
+                  <td style={styles.td}>
+                    <strong>{p.supplierName}</strong>
+                    {p.description && p.sourceType === 'expense' ? ` — ${p.description}` : ''}
+                  </td>
                   <td style={styles.td}>{p.invoiceNumber || '-'}</td>
                   <td style={styles.td}>{p.paymentMethod}</td>
                   <td style={{ ...styles.td, color: '#dc2626', fontWeight: 'bold' }}>
                     -${parseFloat(p.totalAmount || 0).toFixed(2)}
                   </td>
                   <td style={{ ...styles.td, textAlign: 'right' }}>
-                    <button
-                      onClick={() => setEditingTransaction(p)}
-                      style={{
-                        backgroundColor: '#2563eb',
-                        color: '#fff',
-                        border: 'none',
-                        padding: '4px 8px',
-                        borderRadius: '4px',
-                        cursor: 'pointer',
-                        fontSize: '0.75rem',
-                        fontWeight: 'bold'
-                      }}
-                    >
-                      ✏️ Editar Factura
-                    </button>
+                    {p.sourceType === 'purchase' ? (
+                      <button
+                        onClick={() => setEditingTransaction(p)}
+                        style={{
+                          backgroundColor: '#2563eb',
+                          color: '#fff',
+                          border: 'none',
+                          padding: '4px 8px',
+                          borderRadius: '4px',
+                          cursor: 'pointer',
+                          fontSize: '0.75rem',
+                          fontWeight: 'bold'
+                        }}
+                      >
+                        ✏️ Editar Factura
+                      </button>
+                    ) : (
+                      <span style={{ fontSize: '0.72rem', color: '#64748b' }}>Egreso</span>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -492,7 +588,7 @@ const SuppliersManager = () => {
           transactionToEdit={editingTransaction}
           onClose={() => {
             setEditingTransaction(null);
-            fetchPurchases();
+            refreshAll();
           }}
         />
       )}
