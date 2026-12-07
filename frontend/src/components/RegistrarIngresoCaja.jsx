@@ -4,6 +4,19 @@ import { AuthContext } from '../context/AuthContext';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 
+const getProductUnitCost = (prod) => {
+  if (!prod) return 0;
+  const rawCost =
+    prod.costPrice ??
+    prod.cost ??
+    prod.cogs ??
+    prod.unitCost ??
+    (prod.allowByWeight ? prod.priceKg : prod.priceUnit) ??
+    0;
+  const parsed = parseFloat(rawCost);
+  return Number.isNaN(parsed) || parsed < 0 ? 0 : parsed;
+};
+
 const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
   const { products, fetchProducts } = useContext(ProductContext);
   const { user } = useContext(AuthContext);
@@ -14,10 +27,10 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
   const [suppliers, setSuppliers] = useState([]);
   const [selectedSupplierId, setSelectedSupplierId] = useState('');
   const [invoiceNumber, setInvoiceNumber] = useState('');
-  
+
   // Opciones: 'Efectivo', 'Transferencia' o 'Pendiente'
   const [paymentMethod, setPaymentMethod] = useState(isAdmin ? 'Efectivo' : 'Pendiente');
-  
+
   const [items, setItems] = useState([
     { productId: '', quantity: '', unitCost: '', subtotal: 0 }
   ]);
@@ -40,6 +53,23 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
     fetchSuppliers();
   }, []);
 
+  const calculateSubtotal = (prod, qtyVal, costVal) => {
+    const qty = parseFloat(qtyVal) || 0;
+    const fallbackCost = getProductUnitCost(prod);
+    const cost =
+      costVal !== '' && costVal !== undefined && costVal !== null && parseFloat(costVal) > 0
+        ? parseFloat(costVal)
+        : fallbackCost;
+
+    if (!prod) return qty * cost;
+
+    if (prod.allowByWeight) {
+      return (qty / 1000) * cost;
+    }
+
+    return qty * cost;
+  };
+
   useEffect(() => {
     if (transactionToEdit) {
       setSelectedSupplierId(transactionToEdit.supplierId || transactionToEdit.supplier || '');
@@ -49,16 +79,18 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
       if (Array.isArray(transactionToEdit.items) && transactionToEdit.items.length > 0) {
         const initialItems = transactionToEdit.items.map((item) => {
           const pId = item.product?._id || item.product || item.productId || '';
-          const prod = products.find(p => p._id === pId);
+          const prod = products.find((p) => p._id === pId);
           const qtyVal = item.quantity || 0;
-          const costVal = item.unitCost || 0;
-          const displayQty = (prod && prod.allowByWeight) ? (qtyVal * 1000).toString() : qtyVal.toString();
+          const displayQty = prod && prod.allowByWeight ? (qtyVal * 1000).toString() : qtyVal.toString();
+
+          const existingCost = parseFloat(item.unitCost) || 0;
+          const resolvedCost = existingCost > 0 ? existingCost : getProductUnitCost(prod);
 
           return {
             productId: pId,
             quantity: displayQty,
-            unitCost: costVal.toString(),
-            subtotal: calculateSubtotal(prod, displayQty, costVal)
+            unitCost: resolvedCost > 0 ? resolvedCost.toString() : '',
+            subtotal: calculateSubtotal(prod, displayQty, resolvedCost)
           };
         });
         setItems(initialItems);
@@ -76,30 +108,16 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
     setItems(updated);
   };
 
-  const calculateSubtotal = (prod, qtyVal, costVal) => {
-    const qty = parseFloat(qtyVal) || 0;
-    const cost = parseFloat(costVal) || 0;
-
-    if (!prod) return qty * cost;
-
-    if (prod.allowByWeight) {
-      return (qty / 1000) * cost;
-    }
-
-    return qty * cost;
-  };
-
   const handleProductSelect = (index, productId) => {
     const updated = [...items];
-    const selectedProd = products.find(p => p._id === productId);
+    const selectedProd = products.find((p) => p._id === productId);
 
     updated[index].productId = productId;
 
     if (selectedProd) {
-      // Si es admin precarga el costo base; si es empleada lo deja en 0 interno sin mostrarlo
-      const baseCost = isAdmin ? (selectedProd.costPrice ?? selectedProd.cost ?? selectedProd.price ?? 0) : 0;
-      updated[index].unitCost = baseCost > 0 ? baseCost.toString() : '';
-      updated[index].subtotal = calculateSubtotal(selectedProd, updated[index].quantity, baseCost);
+      const prodCost = getProductUnitCost(selectedProd);
+      updated[index].unitCost = prodCost > 0 ? prodCost.toString() : '';
+      updated[index].subtotal = calculateSubtotal(selectedProd, updated[index].quantity, prodCost);
     } else {
       updated[index].unitCost = '';
       updated[index].subtotal = 0;
@@ -112,11 +130,16 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
     const updated = [...items];
     updated[index][field] = value;
 
-    const selectedProd = products.find(p => p._id === updated[index].productId);
+    const selectedProd = products.find((p) => p._id === updated[index].productId);
+    const effectiveCost =
+      field === 'unitCost'
+        ? value
+        : updated[index].unitCost || getProductUnitCost(selectedProd);
+
     updated[index].subtotal = calculateSubtotal(
       selectedProd,
       updated[index].quantity,
-      updated[index].unitCost
+      effectiveCost
     );
 
     setItems(updated);
@@ -131,12 +154,14 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
       return;
     }
 
-    const supplierObj = suppliers.find(s => s._id === selectedSupplierId);
+    const supplierObj = suppliers.find((s) => s._id === selectedSupplierId);
 
     const formattedItems = [];
+    let computedTotalAmount = 0;
+
     for (const item of items) {
-      const prod = products.find(p => p._id === item.productId);
-      
+      const prod = products.find((p) => p._id === item.productId);
+
       // Validar producto y cantidad siempre; el costo solo es obligatorio para el admin
       if (!prod || !item.quantity || (isAdmin && !item.unitCost)) {
         setErrorMsg('Por favor completa todos los renglones de productos.');
@@ -145,7 +170,14 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
 
       const rawQty = parseFloat(item.quantity);
       const finalQuantity = prod.allowByWeight ? rawQty / 1000 : rawQty;
-      const finalUnitCost = isAdmin ? (parseFloat(item.unitCost) || 0) : 0;
+
+      const prodCost = getProductUnitCost(prod);
+      const finalUnitCost = isAdmin
+        ? (parseFloat(item.unitCost) || prodCost)
+        : prodCost;
+
+      const itemSubtotal = calculateSubtotal(prod, item.quantity, finalUnitCost);
+      computedTotalAmount += itemSubtotal;
 
       formattedItems.push({
         product: prod._id,
@@ -155,7 +187,7 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
         sellType: prod.allowByWeight ? 'peso' : 'unidad',
         quantity: finalQuantity,
         unitCost: finalUnitCost,
-        subtotal: isAdmin ? item.subtotal : 0
+        subtotal: itemSubtotal
       });
     }
 
@@ -169,13 +201,13 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
       supplierId: selectedSupplierId,
       supplierName: supplierObj?.name || supplierObj?.companyName || 'Proveedor',
       items: formattedItems,
-      totalAmount: isAdmin ? totalAmount : 0,
+      totalAmount: computedTotalAmount,
       invoiceNumber,
       paymentMethod: finalPaymentMethod,
       isPaid: finalPaymentMethod !== 'Pendiente',
       notes: isAdmin
         ? (finalPaymentMethod === 'Pendiente' ? 'Entrega recibida - Pago pendiente' : `Pago mediante ${finalPaymentMethod}`)
-        : `Mercadería recibida en caja por ${receivedBy} (Sin valorizar - Pendiente de carga de costo)`
+        : `Mercadería recibida en caja por ${receivedBy} (Valorizada automáticamente según costo de producto)`
     };
 
     try {
@@ -320,14 +352,14 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
           <div className="header-row">
             <label style={styles.label}>
               Proveedor:
-              <select 
-                value={selectedSupplierId} 
+              <select
+                value={selectedSupplierId}
                 onChange={(e) => setSelectedSupplierId(e.target.value)}
                 required
                 style={styles.input}
               >
                 <option value="">-- Seleccionar --</option>
-                {suppliers.map(s => (
+                {suppliers.map((s) => (
                   <option key={s._id} value={s._id}>
                     {s.name || s.companyName || s.razonSocial}
                   </option>
@@ -352,7 +384,7 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
               Mercadería recibida:
             </span>
             {items.map((item, index) => {
-              const selectedProd = products.find(p => p._id === item.productId);
+              const selectedProd = products.find((p) => p._id === item.productId);
               return (
                 <div key={index} className="item-row">
                   <div>
@@ -364,8 +396,8 @@ const RegistrarIngresoCaja = ({ onClose, transactionToEdit = null }) => {
                     >
                       <option value="">-- Producto --</option>
                       {products
-                        .filter(p => !p.isCombo) // Evitar cargar stock a combos virtuales
-                        .map(p => (
+                        .filter((p) => !p.isCombo) // Evitar cargar stock a combos virtuales
+                        .map((p) => (
                           <option key={p._id} value={p._id}>
                             {p.name} {p.allowByWeight ? '(Por Peso/Kg)' : '(Por Unidad)'}
                           </option>
