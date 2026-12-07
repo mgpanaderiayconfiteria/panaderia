@@ -1,37 +1,61 @@
-const mongoose = require('mongoose');
-const dotenv = require('dotenv');
-const Order = require('../models/Order');
+const fs = require('fs');
+const path = require('path');
 
-dotenv.config();
+const loadEnvFile = (envPath) => {
+  if (!fs.existsSync(envPath)) return;
+  const content = fs.readFileSync(envPath, 'utf8');
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eqIndex = trimmed.indexOf('=');
+    if (eqIndex === -1) continue;
+    const key = trimmed.slice(0, eqIndex).trim();
+    let val = trimmed.slice(eqIndex + 1).trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1);
+    }
+    if (!process.env[key]) {
+      process.env[key] = val;
+    }
+  }
+};
+
+loadEnvFile(path.join(__dirname, 'backend', '.env'));
+loadEnvFile(path.join(__dirname, '.env'));
+
+const mongoose = require(path.join(__dirname, 'backend', 'node_modules', 'mongoose'));
+const Order = require(path.join(__dirname, 'backend', 'models', 'Order'));
 
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/mg_panaderia';
 
 const normalizeOrder = (order) => {
   const updates = {};
 
-  // 1. Estado
   if (!order.status) {
     updates.status = 'completed';
   }
 
-  // 2. Método de pago
   if (order.paymentMethod !== 'efectivo' && order.paymentMethod !== 'digital') {
     updates.paymentMethod = 'efectivo';
   }
 
-  // 3. Ítems y subtotales
   let itemsSubtotal = 0;
   if (Array.isArray(order.items) && order.items.length > 0) {
     const fixedItems = order.items.map((item) => {
       const qty = parseFloat(item.quantity) || 1;
       const price = parseFloat(item.price) || 0;
       const sub =
-        item.subtotal !== undefined && item.subtotal !== null && !Number.isNaN(parseFloat(item.subtotal))
+        item.subtotal !== undefined &&
+        item.subtotal !== null &&
+        !Number.isNaN(parseFloat(item.subtotal))
           ? parseFloat(item.subtotal)
           : price * qty;
       itemsSubtotal += sub;
       return {
-        ...item.toObject?.() || item,
+        ...(item.toObject ? item.toObject() : item),
         price,
         quantity: qty,
         subtotal: sub,
@@ -42,10 +66,11 @@ const normalizeOrder = (order) => {
     updates.items = fixedItems;
   }
 
-  // 4. Subtotal, descuento y total
   const discount = parseFloat(order.discountAmount) || 0;
   const currentSubtotal =
-    order.subtotal !== undefined && order.subtotal !== null && !Number.isNaN(parseFloat(order.subtotal))
+    order.subtotal !== undefined &&
+    order.subtotal !== null &&
+    !Number.isNaN(parseFloat(order.subtotal))
       ? parseFloat(order.subtotal)
       : itemsSubtotal || parseFloat(order.total) || 0;
 
@@ -58,12 +83,13 @@ const normalizeOrder = (order) => {
   updates.discountAmount = discount;
   updates.total = currentTotal;
   updates.paidAmount =
-    order.paidAmount !== undefined && order.paidAmount !== null && !Number.isNaN(parseFloat(order.paidAmount))
+    order.paidAmount !== undefined &&
+    order.paidAmount !== null &&
+    !Number.isNaN(parseFloat(order.paidAmount))
       ? parseFloat(order.paidAmount)
       : currentTotal;
   updates.changeAmount = parseFloat(order.changeAmount) || 0;
 
-  // 5. Empleado y sesión de caja
   if (!order.employee || String(order.employee).trim() === '') {
     updates.employee = 'Caja General';
   }
@@ -77,6 +103,7 @@ const normalizeOrder = (order) => {
 
 const runMigration = async () => {
   try {
+    console.log('⏳ Conectando a MongoDB...');
     await mongoose.connect(MONGO_URI);
     console.log('🟢 Conectado a MongoDB para normalizar órdenes...');
 
@@ -92,6 +119,7 @@ const runMigration = async () => {
     }
 
     console.log(`✅ Migración completada. Órdenes revisadas/normalizadas: ${updatedCount}`);
+    await mongoose.disconnect();
     process.exit(0);
   } catch (error) {
     console.error('❌ Error al normalizar órdenes:', error);

@@ -48,6 +48,27 @@ const addDeletedSaleId = (saleId) => {
   }
 };
 
+const normalizeSaleItem = (sale) => {
+  if (!sale) return null;
+  const subtotal = parseFloat(sale.subtotal ?? sale.total ?? 0) || 0;
+  const discountAmount = parseFloat(sale.discountAmount) || 0;
+  const total =
+    sale.total !== undefined && sale.total !== null && !Number.isNaN(parseFloat(sale.total))
+      ? parseFloat(sale.total)
+      : Math.max(0, subtotal - discountAmount);
+
+  return {
+    ...sale,
+    cashSessionId: sale.cashSessionId || null,
+    employee: sale.employee || sale.sellerName || sale.cashier || 'Caja General',
+    paymentMethod: sale.paymentMethod === 'digital' ? 'digital' : 'efectivo',
+    subtotal,
+    discountAmount,
+    total,
+    status: sale.status || 'completed'
+  };
+};
+
 const saleBelongsToActiveTurn = (sale, session, activeUserKey) => {
   if (!session || session.status !== 'open' || !sale) return false;
   if (sale.status === 'cancelled') return false;
@@ -77,7 +98,10 @@ export const SaleProvider = ({ children }) => {
       const parsed = cached ? JSON.parse(cached) : [];
       const deletedSet = getDeletedSaleIds();
       return Array.isArray(parsed)
-        ? parsed.filter((s) => !deletedSet.has(String(s._id || s.id || '')))
+        ? parsed
+            .filter((s) => !deletedSet.has(String(s._id || s.id || '')))
+            .map(normalizeSaleItem)
+            .filter(Boolean)
         : [];
     } catch {
       return [];
@@ -112,11 +136,12 @@ export const SaleProvider = ({ children }) => {
     return savedState ? JSON.parse(savedState) : false;
   });
 
-  // Resolver sesión abierta del usuario actual cuando cambia el usuario o las sesiones
   useEffect(() => {
     if (!user) {
       setCurrentSession(null);
-      localStorage.removeItem(CURRENT_SESSION_KEY);
+      try {
+        localStorage.removeItem(CURRENT_SESSION_KEY);
+      } catch {}
       return;
     }
 
@@ -126,10 +151,14 @@ export const SaleProvider = ({ children }) => {
 
     if (openForUser) {
       setCurrentSession(openForUser);
-      localStorage.setItem(CURRENT_SESSION_KEY, openForUser.id);
+      try {
+        localStorage.setItem(CURRENT_SESSION_KEY, openForUser.id);
+      } catch {}
     } else {
       setCurrentSession(null);
-      localStorage.removeItem(CURRENT_SESSION_KEY);
+      try {
+        localStorage.removeItem(CURRENT_SESSION_KEY);
+      } catch {}
     }
   }, [user, activeUserKey, cashSessions]);
 
@@ -146,7 +175,9 @@ export const SaleProvider = ({ children }) => {
   }, []);
 
   useEffect(() => {
-    localStorage.setItem('mg_cash_discount_active', JSON.stringify(isCashDiscountActive));
+    try {
+      localStorage.setItem('mg_cash_discount_active', JSON.stringify(isCashDiscountActive));
+    } catch {}
   }, [isCashDiscountActive]);
 
   useEffect(() => {
@@ -161,33 +192,46 @@ export const SaleProvider = ({ children }) => {
 
   const mergeSalesWithoutLosingLocal = useCallback((serverList = [], currentList = []) => {
     const deletedSet = getDeletedSaleIds();
-    const cleanServerList = serverList.filter(
-      (s) => !deletedSet.has(String(s._id || s.id || '')) && s.status !== 'cancelled'
-    );
+    const cleanServerList = serverList
+      .filter((s) => !deletedSet.has(String(s._id || s.id || '')) && s.status !== 'cancelled')
+      .map(normalizeSaleItem)
+      .filter(Boolean);
 
-    const pendingQueue = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
+    let pendingQueue = [];
+    try {
+      pendingQueue = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
+    } catch {
+      pendingQueue = [];
+    }
+
     const pendingDisplaySales = pendingQueue
       .filter((item) => {
         const lid = String(item.localId || '');
         const did = String(item.displaySale?._id || item.displaySale?.id || '');
         return !deletedSet.has(lid) && !deletedSet.has(did);
       })
-      .map((item) => ({
-        ...item.displaySale,
-        isOfflinePending: true
-      }));
+      .map((item) =>
+        normalizeSaleItem({
+          ...item.displaySale,
+          isOfflinePending: true
+        })
+      )
+      .filter(Boolean);
 
     const serverIds = new Set(
       cleanServerList.map((s) => String(s._id || s.id || '')).filter(Boolean)
     );
 
-    const localOnlySales = currentList.filter((s) => {
-      const id = String(s._id || s.id || '');
-      if (!id || deletedSet.has(id) || s.status === 'cancelled') return false;
-      const isPendingInQueue = pendingDisplaySales.some((p) => String(p._id || p.id) === id);
-      if (isPendingInQueue) return false;
-      return id.startsWith('SALE-LOCAL-') || id.startsWith('SALE-') || !serverIds.has(id);
-    });
+    const localOnlySales = currentList
+      .filter((s) => {
+        const id = String(s._id || s.id || '');
+        if (!id || deletedSet.has(id) || s.status === 'cancelled') return false;
+        const isPendingInQueue = pendingDisplaySales.some((p) => String(p._id || p.id) === id);
+        if (isPendingInQueue) return false;
+        return id.startsWith('SALE-LOCAL-') || id.startsWith('SALE-') || !serverIds.has(id);
+      })
+      .map(normalizeSaleItem)
+      .filter(Boolean);
 
     const mapById = new Map();
     [...pendingDisplaySales, ...localOnlySales, ...cleanServerList].forEach((sale, idx) => {
@@ -348,16 +392,18 @@ export const SaleProvider = ({ children }) => {
 
   useEffect(() => {
     if (navigator.onLine) {
+      fetchSales();
       syncOfflineSales();
     }
 
     const handleOnline = () => {
+      fetchSales();
       syncOfflineSales();
     };
 
     window.addEventListener('online', handleOnline);
     return () => window.removeEventListener('online', handleOnline);
-  }, [syncOfflineSales]);
+  }, [fetchSales, syncOfflineSales]);
 
   const toggleCashDiscount = () => {
     setIsCashDiscountActive((prev) => !prev);
@@ -436,9 +482,10 @@ export const SaleProvider = ({ children }) => {
     if (!currentSession) return null;
 
     const deletedSet = getDeletedSaleIds();
-    const sessionSales = sales.filter((s) =>
-      saleBelongsToActiveTurn(s, currentSession, activeUserKey) &&
-      !deletedSet.has(String(s._id || s.id || ''))
+    const sessionSales = sales.filter(
+      (s) =>
+        saleBelongsToActiveTurn(s, currentSession, activeUserKey) &&
+        !deletedSet.has(String(s._id || s.id || ''))
     );
 
     const cashSalesAmount = sessionSales
@@ -493,7 +540,7 @@ export const SaleProvider = ({ children }) => {
       parseFloat(saleData.total) > 0 ? parseFloat(saleData.total) : subtotal - discountAmount;
     const nowIso = new Date().toISOString();
 
-    const fallbackSale = {
+    const fallbackSale = normalizeSaleItem({
       _id: `SALE-LOCAL-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       id: `SALE-${Date.now()}`,
       cashSessionId: activeSessionId,
@@ -514,9 +561,15 @@ export const SaleProvider = ({ children }) => {
       changeAmount: saleData.changeAmount || 0,
       status: 'completed',
       isOfflinePending: true
-    };
+    });
 
-    const currentQueue = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
+    let currentQueue = [];
+    try {
+      currentQueue = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
+    } catch {
+      currentQueue = [];
+    }
+
     const updatedQueue = [
       ...currentQueue,
       {
@@ -526,7 +579,9 @@ export const SaleProvider = ({ children }) => {
       }
     ];
 
-    localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(updatedQueue));
+    try {
+      localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(updatedQueue));
+    } catch {}
     refreshPendingCount();
     setSales((prev) => [fallbackSale, ...prev]);
 
@@ -580,12 +635,12 @@ export const SaleProvider = ({ children }) => {
 
       if (response.ok) {
         const createdOrder = await response.json();
-        const formattedOrder = {
+        const formattedOrder = normalizeSaleItem({
           ...createdOrder,
           cashSessionId: createdOrder.cashSessionId || activeSessionId,
           paymentMethod: createdOrder.paymentMethod || paymentMethodClean,
           total: parseFloat(createdOrder.total ?? payload.total) || 0
-        };
+        });
         setSales((prev) => [formattedOrder, ...prev]);
         return formattedOrder;
       } else {
@@ -608,14 +663,22 @@ export const SaleProvider = ({ children }) => {
       return updated;
     });
 
-    const currentQueue = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
+    let currentQueue = [];
+    try {
+      currentQueue = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
+    } catch {
+      currentQueue = [];
+    }
+
     const filteredQueue = currentQueue.filter(
       (item) =>
         String(item.localId) !== targetId &&
         String(item.displaySale?._id || item.displaySale?.id) !== targetId
     );
     if (filteredQueue.length !== currentQueue.length) {
-      localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(filteredQueue));
+      try {
+        localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(filteredQueue));
+      } catch {}
       refreshPendingCount();
     }
 

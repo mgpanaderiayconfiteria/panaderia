@@ -27,7 +27,7 @@ const getLocalDateString = (dateInput = new Date()) => {
 
 const AdminPanel = () => {
   const { products, fetchProducts } = useContext(ProductContext);
-  const { allSales: sales, deleteSale } = useContext(SaleContext);
+  const { allSales: sales, fetchSales, deleteSale } = useContext(SaleContext);
   const [activeTab, setActiveTab] = useState('dashboard');
   const [wasteLogs, setWasteLogs] = useState([]);
   const [showAnalyticsModal, setShowAnalyticsModal] = useState(false);
@@ -40,6 +40,12 @@ const AdminPanel = () => {
 
   // Estado para filtrado por fecha específica (por defecto se inicia en hoy, pero permite vaciarlo para ver el histórico total)
   const [selectedDate, setSelectedDate] = useState(getLocalDateString());
+
+  useEffect(() => {
+    if (fetchSales) {
+      fetchSales();
+    }
+  }, [fetchSales]);
 
   useEffect(() => {
     fetch(`${API_URL}/api/shifts/waste`, { cache: 'no-store' })
