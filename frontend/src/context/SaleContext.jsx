@@ -1,4 +1,4 @@
-import React, { createContext, useState, useEffect, useCallback, useContext } from 'react';
+import React, { createContext, useState, useEffect, useCallback, useContext, useRef } from 'react';
 import { AuthContext } from './AuthContext';
 
 export const SaleContext = createContext();
@@ -117,6 +117,9 @@ const saleBelongsToActiveTurn = (sale, session, activeUserKey) => {
 export const SaleProvider = ({ children }) => {
   const { user } = useContext(AuthContext) || {};
   const activeUserKey = getUserKey(user);
+
+  const syncLockRef = useRef(false);
+  const inFlightSaleIdsRef = useRef(new Set());
 
   const [sales, setSales] = useState(() => {
     try {
@@ -332,113 +335,130 @@ export const SaleProvider = ({ children }) => {
   );
 
   const syncOfflineSales = useCallback(async () => {
-    if (!navigator.onLine) return;
+    if (!navigator.onLine || syncLockRef.current) return;
 
+    syncLockRef.current = true;
     setIsSyncing(true);
-    const storedUser = JSON.parse(localStorage.getItem('mg_user') || 'null');
-    const token = storedUser?.token || localStorage.getItem('mg_token');
-    const deletedSet = getDeletedSaleIds();
 
-    let ordersQueue = [];
     try {
-      ordersQueue = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
-    } catch {
-      ordersQueue = [];
-    }
+      const storedUser = JSON.parse(localStorage.getItem('mg_user') || 'null');
+      const token = storedUser?.token || localStorage.getItem('mg_token');
+      const deletedSet = getDeletedSaleIds();
 
-    const remainingOrders = [];
-    const syncedLocalIds = new Set();
-    const createdOrders = [];
-
-    if (Array.isArray(ordersQueue) && ordersQueue.length > 0) {
-      for (const entry of ordersQueue) {
-        const lid = String(entry.localId || '');
-        const did = String(entry.displaySale?._id || entry.displaySale?.id || '');
-        if (deletedSet.has(lid) || deletedSet.has(did)) {
-          continue;
-        }
-
-        try {
-          const response = await fetch(`${API_URL}/api/orders`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(token ? { Authorization: `Bearer ${token}` } : {})
-            },
-            body: JSON.stringify(entry.payload)
-          });
-
-          if (response.ok) {
-            if (lid) syncedLocalIds.add(lid);
-            if (did) syncedLocalIds.add(did);
-            try {
-              const savedDoc = await response.json();
-              if (savedDoc && (savedDoc._id || savedDoc.id)) {
-                createdOrders.push(
-                  normalizeSaleItem({
-                    ...savedDoc,
-                    cashSessionId: savedDoc.cashSessionId || entry.payload?.cashSessionId || null,
-                    isOfflinePending: false
-                  })
-                );
-              }
-            } catch {}
-          } else {
-            remainingOrders.push(entry);
-          }
-        } catch {
-          remainingOrders.push(entry);
-        }
+      let ordersQueue = [];
+      try {
+        ordersQueue = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
+      } catch {
+        ordersQueue = [];
       }
 
-      try {
-        localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remainingOrders));
-      } catch {}
-    }
+      const seenQueueKeys = new Set();
+      const remainingOrders = [];
+      const syncedLocalIds = new Set();
+      const createdOrders = [];
 
-    let shiftsQueue = [];
-    try {
-      shiftsQueue = JSON.parse(localStorage.getItem(OFFLINE_SHIFTS_KEY) || '[]');
-    } catch {
-      shiftsQueue = [];
-    }
+      if (Array.isArray(ordersQueue) && ordersQueue.length > 0) {
+        for (const entry of ordersQueue) {
+          const lid = String(entry.localId || '');
+          const did = String(entry.displaySale?._id || entry.displaySale?.id || '');
+          const dedupKey = lid || did || JSON.stringify(entry.payload || {});
 
-    const remainingShifts = [];
-    if (Array.isArray(shiftsQueue) && shiftsQueue.length > 0) {
-      for (const shiftEntry of shiftsQueue) {
+          if (seenQueueKeys.has(dedupKey)) continue;
+          seenQueueKeys.add(dedupKey);
+
+          if (deletedSet.has(lid) || deletedSet.has(did)) continue;
+          if (inFlightSaleIdsRef.current.has(dedupKey)) {
+            remainingOrders.push(entry);
+            continue;
+          }
+
+          inFlightSaleIdsRef.current.add(dedupKey);
+          try {
+            const response = await fetch(`${API_URL}/api/orders`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(token ? { Authorization: `Bearer ${token}` } : {})
+              },
+              body: JSON.stringify(entry.payload)
+            });
+
+            if (response.ok) {
+              if (lid) syncedLocalIds.add(lid);
+              if (did) syncedLocalIds.add(did);
+              try {
+                const savedDoc = await response.json();
+                if (savedDoc && (savedDoc._id || savedDoc.id)) {
+                  createdOrders.push(
+                    normalizeSaleItem({
+                      ...savedDoc,
+                      cashSessionId: savedDoc.cashSessionId || entry.payload?.cashSessionId || null,
+                      isOfflinePending: false
+                    })
+                  );
+                }
+              } catch {}
+            } else {
+              remainingOrders.push(entry);
+            }
+          } catch {
+            remainingOrders.push(entry);
+          } finally {
+            inFlightSaleIdsRef.current.delete(dedupKey);
+          }
+        }
+
         try {
-          const res = await fetch(`${API_URL}/api/shifts/close`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(token ? { Authorization: `Bearer ${token}` } : {})
-            },
-            body: JSON.stringify(shiftEntry.payload)
-          });
-          if (!res.ok) {
+          localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remainingOrders));
+        } catch {}
+      }
+
+      let shiftsQueue = [];
+      try {
+        shiftsQueue = JSON.parse(localStorage.getItem(OFFLINE_SHIFTS_KEY) || '[]');
+      } catch {
+        shiftsQueue = [];
+      }
+
+      const remainingShifts = [];
+      if (Array.isArray(shiftsQueue) && shiftsQueue.length > 0) {
+        for (const shiftEntry of shiftsQueue) {
+          try {
+            const res = await fetch(`${API_URL}/api/shifts/close`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(token ? { Authorization: `Bearer ${token}` } : {})
+              },
+              body: JSON.stringify(shiftEntry.payload)
+            });
+            if (!res.ok) {
+              remainingShifts.push(shiftEntry);
+            }
+          } catch {
             remainingShifts.push(shiftEntry);
           }
-        } catch {
-          remainingShifts.push(shiftEntry);
         }
+
+        try {
+          localStorage.setItem(OFFLINE_SHIFTS_KEY, JSON.stringify(remainingShifts));
+        } catch {}
       }
 
-      try {
-        localStorage.setItem(OFFLINE_SHIFTS_KEY, JSON.stringify(remainingShifts));
-      } catch {}
+      refreshPendingCount();
+
+      if (syncedLocalIds.size > 0 || createdOrders.length > 0) {
+        setSales((prev) => {
+          const withoutLocalCopies = prev.filter((s) => !syncedLocalIds.has(String(s._id || s.id || '')));
+          return mergeSalesWithoutLosingLocal(createdOrders, withoutLocalCopies);
+        });
+      }
+
+      await fetchSales();
+    } finally {
+      setIsSyncing(false);
+      syncLockRef.current = false;
     }
-
-    refreshPendingCount();
-
-    if (syncedLocalIds.size > 0 || createdOrders.length > 0) {
-      setSales((prev) => {
-        const withoutLocalCopies = prev.filter((s) => !syncedLocalIds.has(String(s._id || s.id || '')));
-        return mergeSalesWithoutLosingLocal(createdOrders, withoutLocalCopies);
-      });
-    }
-
-    await fetchSales();
-    setIsSyncing(false);
   }, [fetchSales, mergeSalesWithoutLosingLocal, refreshPendingCount]);
 
   useEffect(() => {
