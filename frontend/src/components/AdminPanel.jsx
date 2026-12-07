@@ -27,7 +27,7 @@ const getLocalDateString = (dateInput = new Date()) => {
 
 const AdminPanel = () => {
   const { products, fetchProducts } = useContext(ProductContext);
-  const { sales, deleteSale } = useContext(SaleContext);
+  const { allSales: sales, deleteSale } = useContext(SaleContext);
   const [activeTab, setActiveTab] = useState('dashboard');
   const [wasteLogs, setWasteLogs] = useState([]);
   const [showAnalyticsModal, setShowAnalyticsModal] = useState(false);
