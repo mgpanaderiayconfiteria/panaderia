@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 
 const shiftSchema = new mongoose.Schema({
+  sessionId: { type: String, default: null, index: true },
   employee: { type: String, required: true },
   sellerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   shiftType: { type: String, enum: ['Mañana', 'Tarde', 'Noche'], default: 'Mañana' },
@@ -12,6 +13,8 @@ const shiftSchema = new mongoose.Schema({
   difference: { type: Number, default: 0 },
   totalRevenue: { type: Number, default: 0 },
   finalCashCalculated: { type: Number, default: 0 },
+  ordersCount: { type: Number, default: 0 },
+  openedAt: { type: Date },
   startTime: { type: Date, default: Date.now },
   endTime: { type: Date, default: Date.now },
   status: { type: String, enum: ['open', 'closed'], default: 'closed' }

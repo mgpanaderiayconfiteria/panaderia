@@ -17,6 +17,7 @@ const CajaHome = () => {
   const {
     sales,
     openCashSession,
+    updateSessionInitialCash,
     closeCashSession,
     queueOfflineShiftClosure,
     currentSession,
@@ -34,31 +35,33 @@ const CajaHome = () => {
 
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const [initialCash, setInitialCash] = useState(() =>
-    String(currentSession?.initialAmount ?? localStorage.getItem('mg_initial_cash') ?? '0')
-  );
+  const [initialCash, setInitialCash] = useState('0');
   const [tempCashInput, setTempCashInput] = useState('');
   const [actualCashInput, setActualCashInput] = useState('');
   const [selectedWasteProd, setSelectedWasteProd] = useState('');
   const [wasteQty, setWasteQty] = useState('');
 
   useEffect(() => {
-    if (currentSession) {
+    if (currentSession && currentSession.status === 'open') {
       setInitialCash(String(currentSession.initialAmount ?? 0));
       setShowAperturaModal(false);
-    } else if (!localStorage.getItem('mg_initial_cash')) {
+    } else {
+      setInitialCash('0');
       setShowAperturaModal(true);
     }
   }, [currentSession]);
 
   const turnSales = useMemo(() => {
-    if (!currentSession || !Array.isArray(sales)) return [];
-    return sales.filter((s) => {
-      if (!s || s.status === 'cancelled') return false;
-      if (s.cashSessionId) return String(s.cashSessionId) === String(currentSession.id);
-      const idStr = String(s._id || s.id || '');
-      return Boolean(s.isOfflinePending || idStr.startsWith('SALE-LOCAL-'));
-    });
+    if (!currentSession || currentSession.status !== 'open' || !Array.isArray(sales)) {
+      return [];
+    }
+    return sales.filter(
+      (s) =>
+        s &&
+        s.status !== 'cancelled' &&
+        s.cashSessionId &&
+        String(s.cashSessionId) === String(currentSession.id)
+    );
   }, [sales, currentSession]);
 
   const totalEfectivoVentas = useMemo(
@@ -77,20 +80,35 @@ const CajaHome = () => {
     [turnSales]
   );
 
-  const fondoInicialNum = currentSession
-    ? parseFloat(currentSession.initialAmount) || 0
-    : parseFloat(initialCash) || 0;
+  const fondoInicialNum =
+    currentSession && currentSession.status === 'open'
+      ? parseFloat(currentSession.initialAmount) || 0
+      : parseFloat(initialCash) || 0;
+
   const efectivoEsperadoEnCaja = fondoInicialNum + totalEfectivoVentas;
   const recaudacionTotalProcesada = totalEfectivoVentas + totalDigital;
   const efectivoRealNum = parseFloat(actualCashInput) || 0;
   const diferenciaCaja = actualCashInput !== '' ? efectivoRealNum - efectivoEsperadoEnCaja : 0;
+
+  const handleOpenAperturaModal = () => {
+    setTempCashInput(
+      currentSession && currentSession.status === 'open'
+        ? String(currentSession.initialAmount ?? '')
+        : ''
+    );
+    setShowAperturaModal(true);
+  };
 
   const handleConfirmApertura = () => {
     const cashVal = parseFloat(tempCashInput) || 0;
     setInitialCash(cashVal.toString());
     localStorage.setItem('mg_initial_cash', cashVal.toString());
 
-    if (openCashSession) {
+    if (currentSession && currentSession.status === 'open') {
+      if (updateSessionInitialCash) {
+        updateSessionInitialCash(currentSession.id, cashVal);
+      }
+    } else if (openCashSession) {
       openCashSession(cashVal, user);
     }
 
@@ -187,6 +205,7 @@ const CajaHome = () => {
 
     localStorage.removeItem('mg_initial_cash');
     localStorage.removeItem('mg_current_shift_sales');
+    setActualCashInput('');
     setShowCierreModal(false);
 
     if (logout) logout();
@@ -339,7 +358,9 @@ const CajaHome = () => {
         {pendingOfflineCount > 0 && (
           <span>⏳ Pendientes sync: <strong>{isSyncing ? '...' : pendingOfflineCount}</strong></span>
         )}
-        <button onClick={() => setShowAperturaModal(true)} style={styles.btnLinkEdit}>Ajustar Fondo</button>
+        <button onClick={handleOpenAperturaModal} style={styles.btnLinkEdit}>
+          {currentSession ? 'Ajustar Fondo' : 'Abrir Caja'}
+        </button>
       </div>
 
       <div className="buttons-grid">
@@ -372,10 +393,12 @@ const CajaHome = () => {
         <div style={styles.modalOverlay}>
           <div className="modal-card">
             <div style={styles.modalHeader}>
-              <h3 style={{ margin: 0, fontSize: '1.1rem', color: '#111827' }}>💵 APERTURA DE CAJA</h3>
+              <h3 style={{ margin: 0, fontSize: '1.1rem', color: '#111827' }}>
+                {currentSession ? '💵 AJUSTAR FONDO DE CAJA' : '💵 APERTURA DE CAJA'}
+              </h3>
             </div>
             <p style={{ fontSize: '0.85rem', color: '#374151', margin: 0 }}>
-              Ingrese el monto en efectivo disponible en la caja al iniciar el turno.
+              Ingrese el monto en efectivo disponible en la caja para este turno.
             </p>
             <input
               type="number"
@@ -386,7 +409,7 @@ const CajaHome = () => {
               autoFocus
             />
             <button onClick={handleConfirmApertura} className="btn-action-rojo">
-              CONFIRMAR FONDO INICIAL
+              {currentSession ? 'GUARDAR FONDO' : 'CONFIRMAR FONDO INICIAL'}
             </button>
           </div>
         </div>

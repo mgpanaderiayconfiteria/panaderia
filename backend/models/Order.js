@@ -6,7 +6,7 @@ const orderSchema = new mongoose.Schema({
     name: { type: String, required: true },
     price: { type: Number, required: true },
     quantity: { type: Number, required: true },
-    mode: { type: String }, // 'weight', 'unit', 'portion', 'amount'
+    mode: { type: String },
     detailLabel: { type: String },
     subtotal: { type: Number, required: true }
   }],
@@ -19,9 +19,9 @@ const orderSchema = new mongoose.Schema({
   paymentMethod: { type: String, enum: ['efectivo', 'digital'], default: 'efectivo' },
   seller: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   employee: { type: String, default: 'Cajero' },
+  cashSessionId: { type: String, default: null, index: true },
   status: { type: String, enum: ['completed', 'cancelled'], default: 'completed' },
-  
-  // Datos de Facturación ARCA / AFIP
+
   invoice: {
     cae: { type: String, default: '' },
     caeVto: { type: String, default: '' },

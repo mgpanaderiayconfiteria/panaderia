@@ -1,4 +1,5 @@
-import React, { createContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useState, useEffect, useCallback, useContext } from 'react';
+import { AuthContext } from './AuthContext';
 
 export const SaleContext = createContext();
 
@@ -6,6 +7,7 @@ const OFFLINE_QUEUE_KEY = 'mg_offline_orders_queue';
 const OFFLINE_SHIFTS_KEY = 'mg_offline_shifts_queue';
 const SALES_CACHE_KEY = 'mg_cached_sales';
 const DELETED_IDS_KEY = 'mg_deleted_sale_ids';
+const SESSIONS_KEY = 'mg_cash_sessions';
 const CURRENT_SESSION_KEY = 'mg_current_session_id';
 
 const BACKEND_URL = 'https://panaderia-2syo.onrender.com';
@@ -13,6 +15,17 @@ const BASE_URL =
   import.meta.env.VITE_API_URL ||
   (window.location.hostname === 'localhost' ? 'http://localhost:5000' : BACKEND_URL);
 const API_URL = BASE_URL.replace(/\/+$/, '');
+
+const getUserKey = (u) => {
+  if (!u) return 'anon';
+  return String(u._id || u.id || u.email || u.username || u.name || 'anon').trim().toLowerCase();
+};
+
+const getSaleUserKey = (sale) => {
+  if (!sale) return '';
+  const raw = sale.sellerId || sale.seller || sale.employee || sale.sellerName || sale.cashier || '';
+  return String(raw).trim().toLowerCase();
+};
 
 const getDeletedSaleIds = () => {
   try {
@@ -35,16 +48,29 @@ const addDeletedSaleId = (saleId) => {
   }
 };
 
-const belongsToSession = (sale, sessionId) => {
-  if (!sessionId || !sale) return false;
-  if (sale.cashSessionId && String(sale.cashSessionId) === String(sessionId)) {
-    return true;
+const saleBelongsToActiveTurn = (sale, session, activeUserKey) => {
+  if (!session || session.status !== 'open' || !sale) return false;
+  if (sale.status === 'cancelled') return false;
+
+  const sameSession = sale.cashSessionId && String(sale.cashSessionId) === String(session.id);
+  if (!sameSession) return false;
+
+  if (session.userKey && activeUserKey) {
+    const saleUk = getSaleUserKey(sale);
+    const sessUk = String(session.userKey).trim().toLowerCase();
+    const sessName = String(session.openedBy || '').trim().toLowerCase();
+    if (saleUk && saleUk !== sessUk && saleUk !== sessName) {
+      return false;
+    }
   }
-  const idStr = String(sale._id || sale.id || '');
-  return Boolean(sale.isOfflinePending || idStr.startsWith('SALE-LOCAL-')) && !sale.cashSessionId;
+
+  return true;
 };
 
 export const SaleProvider = ({ children }) => {
+  const { user } = useContext(AuthContext) || {};
+  const activeUserKey = getUserKey(user);
+
   const [sales, setSales] = useState(() => {
     try {
       const cached = localStorage.getItem(SALES_CACHE_KEY);
@@ -58,7 +84,16 @@ export const SaleProvider = ({ children }) => {
     }
   });
 
-  const [cashSessions, setCashSessions] = useState([]);
+  const [cashSessions, setCashSessions] = useState(() => {
+    try {
+      const stored = localStorage.getItem(SESSIONS_KEY);
+      const parsed = stored ? JSON.parse(stored) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
   const [currentSession, setCurrentSession] = useState(null);
   const [loading, setLoading] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -76,6 +111,27 @@ export const SaleProvider = ({ children }) => {
     const savedState = localStorage.getItem('mg_cash_discount_active');
     return savedState ? JSON.parse(savedState) : false;
   });
+
+  // Resolver sesión abierta del usuario actual cuando cambia el usuario o las sesiones
+  useEffect(() => {
+    if (!user) {
+      setCurrentSession(null);
+      localStorage.removeItem(CURRENT_SESSION_KEY);
+      return;
+    }
+
+    const openForUser = cashSessions.find(
+      (s) => s.status === 'open' && (!s.userKey || s.userKey === activeUserKey)
+    );
+
+    if (openForUser) {
+      setCurrentSession(openForUser);
+      localStorage.setItem(CURRENT_SESSION_KEY, openForUser.id);
+    } else {
+      setCurrentSession(null);
+      localStorage.removeItem(CURRENT_SESSION_KEY);
+    }
+  }, [user, activeUserKey, cashSessions]);
 
   const refreshPendingCount = useCallback(() => {
     try {
@@ -206,7 +262,6 @@ export const SaleProvider = ({ children }) => {
     const token = storedUser?.token || localStorage.getItem('mg_token');
     const deletedSet = getDeletedSaleIds();
 
-    // 1. Sincronizar ventas pendientes
     let ordersQueue = [];
     try {
       ordersQueue = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
@@ -247,7 +302,6 @@ export const SaleProvider = ({ children }) => {
       localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remainingOrders));
     }
 
-    // 2. Sincronizar cierres de turno pendientes
     let shiftsQueue = [];
     try {
       shiftsQueue = JSON.parse(localStorage.getItem(OFFLINE_SHIFTS_KEY) || '[]');
@@ -293,21 +347,6 @@ export const SaleProvider = ({ children }) => {
   }, [fetchSales, refreshPendingCount]);
 
   useEffect(() => {
-    const storedSessions = localStorage.getItem('mg_cash_sessions');
-    if (storedSessions) {
-      try {
-        const parsed = JSON.parse(storedSessions);
-        setCashSessions(parsed);
-        const active = parsed.find((s) => s.status === 'open');
-        if (active) {
-          setCurrentSession(active);
-          localStorage.setItem(CURRENT_SESSION_KEY, active.id);
-        }
-      } catch (e) {
-        console.error('Error al parsear sesiones de caja:', e);
-      }
-    }
-
     if (navigator.onLine) {
       syncOfflineSales();
     }
@@ -324,20 +363,18 @@ export const SaleProvider = ({ children }) => {
     setIsCashDiscountActive((prev) => !prev);
   };
 
-  const clearCurrentTurnSales = () => {
-    setSales([]);
-    localStorage.removeItem(SALES_CACHE_KEY);
-  };
-
-  const openCashSession = (initialAmount, user) => {
+  const openCashSession = (initialAmount, sessionUser = user) => {
+    const uKey = getUserKey(sessionUser);
+    const parsedInitial = parseFloat(initialAmount) || 0;
     const newSession = {
-      id: `SESS-${Date.now()}`,
+      id: `SESS-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      userKey: uKey,
       openedAt: new Date().toISOString(),
       closedAt: null,
-      openedBy: user?.name || user?.email || user?.username || 'Cajero',
+      openedBy: sessionUser?.name || sessionUser?.email || sessionUser?.username || 'Cajero',
       closedBy: null,
-      initialAmount: parseFloat(initialAmount) || 0,
-      expectedAmount: parseFloat(initialAmount) || 0,
+      initialAmount: parsedInitial,
+      expectedAmount: parsedInitial,
       actualAmount: 0,
       difference: 0,
       totalSalesCount: 0,
@@ -345,24 +382,63 @@ export const SaleProvider = ({ children }) => {
       status: 'open'
     };
 
-    const updatedSessions = [newSession, ...cashSessions];
-    setCashSessions(updatedSessions);
+    setCashSessions((prev) => {
+      const updated = [newSession, ...prev];
+      try {
+        localStorage.setItem(SESSIONS_KEY, JSON.stringify(updated));
+      } catch (e) {
+        console.warn('No se pudo guardar sesiones de caja:', e);
+      }
+      return updated;
+    });
+
     setCurrentSession(newSession);
-    localStorage.setItem('mg_cash_sessions', JSON.stringify(updatedSessions));
-    localStorage.setItem(CURRENT_SESSION_KEY, newSession.id);
+    try {
+      localStorage.setItem(CURRENT_SESSION_KEY, newSession.id);
+    } catch {}
     return newSession;
   };
 
-  const closeCashSession = (actualAmount, user) => {
+  const updateSessionInitialCash = (sessionId, newInitialAmount) => {
+    if (!sessionId) return;
+    const parsedAmount = parseFloat(newInitialAmount) || 0;
+
+    setCashSessions((prev) => {
+      const updated = prev.map((s) =>
+        s.id === sessionId
+          ? {
+              ...s,
+              initialAmount: parsedAmount,
+              expectedAmount: parsedAmount
+            }
+          : s
+      );
+      try {
+        localStorage.setItem(SESSIONS_KEY, JSON.stringify(updated));
+      } catch (e) {
+        console.warn('No se pudo actualizar fondo en sesiones de caja:', e);
+      }
+      return updated;
+    });
+
+    setCurrentSession((prev) =>
+      prev && prev.id === sessionId
+        ? {
+            ...prev,
+            initialAmount: parsedAmount,
+            expectedAmount: parsedAmount
+          }
+        : prev
+    );
+  };
+
+  const closeCashSession = (actualAmount, sessionUser = user) => {
     if (!currentSession) return null;
 
     const deletedSet = getDeletedSaleIds();
-    const sessionSales = sales.filter(
-      (s) =>
-        s &&
-        s.status !== 'cancelled' &&
-        !deletedSet.has(String(s._id || s.id || '')) &&
-        belongsToSession(s, currentSession.id)
+    const sessionSales = sales.filter((s) =>
+      saleBelongsToActiveTurn(s, currentSession, activeUserKey) &&
+      !deletedSet.has(String(s._id || s.id || ''))
     );
 
     const cashSalesAmount = sessionSales
@@ -380,7 +456,7 @@ export const SaleProvider = ({ children }) => {
     const closedSession = {
       ...currentSession,
       closedAt: new Date().toISOString(),
-      closedBy: user?.name || user?.email || user?.username || 'Cajero',
+      closedBy: sessionUser?.name || sessionUser?.email || sessionUser?.username || 'Cajero',
       expectedAmount: expected,
       actualAmount: actual,
       difference: actual - expected,
@@ -391,13 +467,20 @@ export const SaleProvider = ({ children }) => {
       status: 'closed'
     };
 
-    const updatedSessions = cashSessions.map((s) =>
-      s.id === currentSession.id ? closedSession : s
-    );
-    setCashSessions(updatedSessions);
+    setCashSessions((prev) => {
+      const updated = prev.map((s) => (s.id === currentSession.id ? closedSession : s));
+      try {
+        localStorage.setItem(SESSIONS_KEY, JSON.stringify(updated));
+      } catch (e) {
+        console.warn('No se pudo guardar cierre en sesiones de caja:', e);
+      }
+      return updated;
+    });
+
     setCurrentSession(null);
-    localStorage.setItem('mg_cash_sessions', JSON.stringify(updatedSessions));
-    localStorage.removeItem(CURRENT_SESSION_KEY);
+    try {
+      localStorage.removeItem(CURRENT_SESSION_KEY);
+    } catch {}
 
     return closedSession;
   };
@@ -414,6 +497,7 @@ export const SaleProvider = ({ children }) => {
       _id: `SALE-LOCAL-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       id: `SALE-${Date.now()}`,
       cashSessionId: activeSessionId,
+      sellerId: payload.seller || null,
       createdAt: nowIso,
       timestamp: nowIso,
       dateStr: new Date().toLocaleDateString('es-AR'),
@@ -451,10 +535,13 @@ export const SaleProvider = ({ children }) => {
 
   const addSale = async (saleData) => {
     const paymentMethodClean = saleData.paymentMethod || 'efectivo';
-    const activeSessionId =
-      currentSession?.id ||
-      localStorage.getItem(CURRENT_SESSION_KEY) ||
-      `SESS-TEMP-${Date.now()}`;
+    let sessionToUse = currentSession;
+
+    if (!sessionToUse || sessionToUse.status !== 'open') {
+      sessionToUse = openCashSession(0, user);
+    }
+
+    const activeSessionId = sessionToUse.id;
 
     const payload = {
       items: saleData.items || [],
@@ -463,7 +550,7 @@ export const SaleProvider = ({ children }) => {
       paidAmount: saleData.paidAmount,
       changeAmount: saleData.changeAmount || 0,
       seller: saleData.sellerId && saleData.sellerId.length === 24 ? saleData.sellerId : undefined,
-      employee: saleData.sellerName || saleData.cashier || 'Empleado Caja',
+      employee: saleData.sellerName || saleData.cashier || user?.name || user?.email || 'Empleado Caja',
       status: saleData.status || 'completed',
       cashSessionId: activeSessionId,
       requiresInvoice: saleData.requiresInvoice || false,
@@ -563,7 +650,7 @@ export const SaleProvider = ({ children }) => {
   );
 
   const currentTurnSales = currentSession
-    ? visibleSales.filter((s) => belongsToSession(s, currentSession.id))
+    ? visibleSales.filter((s) => saleBelongsToActiveTurn(s, currentSession, activeUserKey))
     : [];
 
   return (
@@ -574,6 +661,7 @@ export const SaleProvider = ({ children }) => {
         cashSessions,
         currentSession,
         openCashSession,
+        updateSessionInitialCash,
         closeCashSession,
         queueOfflineShiftClosure,
         addSale,
@@ -582,7 +670,6 @@ export const SaleProvider = ({ children }) => {
         syncOfflineSales,
         pendingOfflineCount,
         isSyncing,
-        clearCurrentTurnSales,
         loading,
         isCashDiscountActive,
         toggleCashDiscount
