@@ -22,10 +22,20 @@ const getUserKey = (u) => {
   return String(u._id || u.id || u.email || u.username || u.name || 'anon').trim().toLowerCase();
 };
 
-const getSaleUserKey = (sale) => {
-  if (!sale) return '';
-  const raw = sale.sellerId || sale.seller || sale.employee || sale.sellerName || sale.cashier || '';
-  return String(raw).trim().toLowerCase();
+const extractSellerIdentifiers = (sale) => {
+  if (!sale) return [];
+  const candidates = [
+    sale.sellerId,
+    typeof sale.seller === 'object' && sale.seller !== null ? sale.seller._id : sale.seller,
+    typeof sale.seller === 'object' && sale.seller !== null ? sale.seller.email : null,
+    typeof sale.seller === 'object' && sale.seller !== null ? sale.seller.name : null,
+    sale.employee,
+    sale.sellerName,
+    sale.cashier
+  ];
+  return candidates
+    .filter(Boolean)
+    .map((v) => String(v).trim().toLowerCase());
 };
 
 const getDeletedSaleIds = () => {
@@ -125,7 +135,7 @@ const matchesServerOrder = (localSale, serverList) => {
     if (srvMethod !== localMethod) return false;
     if (localSession && srvSession && localSession !== srvSession) return false;
     if (localItemsLen !== null && srvItemsLen !== null && localItemsLen !== srvItemsLen) return false;
-    if (localTime > 0 && srvTime > 0 && Math.abs(srvTime - localTime) > 10000) return false;
+    if (localTime > 0 && srvTime > 0 && Math.abs(srvTime - localTime) > 15000) return false;
     return true;
   });
 };
@@ -137,16 +147,17 @@ const saleBelongsToActiveTurn = (sale, session, activeUserKey) => {
   const sameSession = sale.cashSessionId && String(sale.cashSessionId) === String(session.id);
   if (!sameSession) return false;
 
-  if (session.userKey && activeUserKey) {
-    const saleUk = getSaleUserKey(sale);
-    const sessUk = String(session.userKey).trim().toLowerCase();
-    const sessName = String(session.openedBy || '').trim().toLowerCase();
-    if (saleUk && saleUk !== sessUk && saleUk !== sessName) {
-      return false;
-    }
-  }
+  const saleIds = extractSellerIdentifiers(sale);
+  if (saleIds.length === 0) return true;
 
-  return true;
+  const allowedIds = new Set(
+    [session.userKey, session.openedBy, activeUserKey]
+      .filter(Boolean)
+      .map((v) => String(v).trim().toLowerCase())
+  );
+
+  if (allowedIds.size === 0) return true;
+  return saleIds.some((id) => allowedIds.has(id));
 };
 
 export const SaleProvider = ({ children }) => {
@@ -467,6 +478,14 @@ export const SaleProvider = ({ children }) => {
                       ...savedDoc,
                       clientRequestId: savedDoc.clientRequestId || payloadToSend.clientRequestId,
                       cashSessionId: savedDoc.cashSessionId || payloadToSend.cashSessionId || null,
+                      isOfflinePending: false
+                    })
+                  );
+                } else if (entry.displaySale) {
+                  createdOrders.push(
+                    normalizeSaleItem({
+                      ...entry.displaySale,
+                      clientRequestId: payloadToSend.clientRequestId,
                       isOfflinePending: false
                     })
                   );
