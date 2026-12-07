@@ -89,6 +89,7 @@ const restoreProductStock = async (product, quantityToRestore, mode = 'unit') =>
 const createOrder = async (req, res) => {
   try {
     const {
+      clientRequestId,
       items,
       paymentMethod,
       isCashDiscountActive,
@@ -106,6 +107,26 @@ const createOrder = async (req, res) => {
 
     if (!items || !Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ message: 'No hay productos en la orden' });
+    }
+
+    const cleanRequestId = clientRequestId ? String(clientRequestId).trim() : null;
+    const employeeName = employee || (req.user ? req.user.name : 'Empleado Caja');
+
+    if (cleanRequestId) {
+      const existingOrder = await Order.findOne({ clientRequestId: cleanRequestId });
+      if (existingOrder) {
+        const existingObj = existingOrder.toObject();
+        const existingDate = new Date(existingObj.createdAt || Date.now());
+        return res.status(200).json({
+          ...existingObj,
+          cashSessionId: existingObj.cashSessionId || cashSessionId || null,
+          sellerName: employeeName,
+          cashier: employeeName,
+          dateStr: existingDate.toLocaleDateString('es-AR'),
+          timeStr: existingDate.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' }),
+          deduplicated: true
+        });
+      }
     }
 
     let calculatedSubtotal = 0;
@@ -193,13 +214,13 @@ const createOrder = async (req, res) => {
       }
     }
 
-    const employeeName = employee || (req.user ? req.user.name : 'Empleado Caja');
     const parsedCreatedAt =
       createdAt && !Number.isNaN(new Date(createdAt).getTime())
         ? new Date(createdAt)
         : new Date();
 
     const orderPayload = {
+      ...(cleanRequestId ? { clientRequestId: cleanRequestId } : {}),
       items: formattedItems,
       subtotal: calculatedSubtotal,
       discountAmount: discountAmount,
@@ -269,6 +290,12 @@ const createOrder = async (req, res) => {
 
     return res.status(201).json(responseData);
   } catch (error) {
+    if (error && error.code === 11000 && req.body?.clientRequestId) {
+      const existingOrder = await Order.findOne({ clientRequestId: String(req.body.clientRequestId).trim() });
+      if (existingOrder) {
+        return res.status(200).json({ ...existingOrder.toObject(), deduplicated: true });
+      }
+    }
     console.error('❌ Error al crear la orden:', error);
     return res.status(500).json({
       message: 'Error interno al procesar el pedido',

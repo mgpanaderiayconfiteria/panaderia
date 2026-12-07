@@ -9,6 +9,7 @@ const SALES_CACHE_KEY = 'mg_cached_sales';
 const DELETED_IDS_KEY = 'mg_deleted_sale_ids';
 const SESSIONS_KEY = 'mg_cash_sessions';
 const CURRENT_SESSION_KEY = 'mg_current_session_id';
+const SENT_REQUEST_IDS_KEY = 'mg_sent_request_ids';
 
 const BACKEND_URL = 'https://panaderia-2syo.onrender.com';
 const BASE_URL =
@@ -48,6 +49,28 @@ const addDeletedSaleId = (saleId) => {
   }
 };
 
+const getSentRequestIds = () => {
+  try {
+    const raw = localStorage.getItem(SENT_REQUEST_IDS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+  } catch {
+    return new Set();
+  }
+};
+
+const addSentRequestId = (reqId) => {
+  if (!reqId) return;
+  const current = Array.from(getSentRequestIds());
+  if (!current.includes(String(reqId))) {
+    current.push(String(reqId));
+    const trimmed = current.slice(-300);
+    try {
+      localStorage.setItem(SENT_REQUEST_IDS_KEY, JSON.stringify(trimmed));
+    } catch {}
+  }
+};
+
 const normalizeSaleItem = (sale) => {
   if (!sale) return null;
   const subtotal = parseFloat(sale.subtotal ?? sale.total ?? 0) || 0;
@@ -59,6 +82,7 @@ const normalizeSaleItem = (sale) => {
 
   return {
     ...sale,
+    clientRequestId: sale.clientRequestId || null,
     cashSessionId: sale.cashSessionId || null,
     employee: sale.employee || sale.sellerName || sale.cashier || 'Caja General',
     paymentMethod: sale.paymentMethod === 'digital' ? 'digital' : 'efectivo',
@@ -76,6 +100,14 @@ const isLocalTemporarySale = (sale) => {
 
 const matchesServerOrder = (localSale, serverList) => {
   if (!localSale || !Array.isArray(serverList) || serverList.length === 0) return false;
+
+  if (localSale.clientRequestId) {
+    const reqMatch = serverList.some(
+      (srv) => srv.clientRequestId && String(srv.clientRequestId) === String(localSale.clientRequestId)
+    );
+    if (reqMatch) return true;
+  }
+
   const localTotal = parseFloat(localSale.total) || 0;
   const localMethod = localSale.paymentMethod || 'efectivo';
   const localSession = String(localSale.cashSessionId || '');
@@ -123,6 +155,7 @@ export const SaleProvider = ({ children }) => {
 
   const syncLockRef = useRef(false);
   const inFlightSaleIdsRef = useRef(new Set());
+  const onlineHandlerRef = useRef(null);
 
   const [sales, setSales] = useState(() => {
     try {
@@ -347,6 +380,7 @@ export const SaleProvider = ({ children }) => {
       const storedUser = JSON.parse(localStorage.getItem('mg_user') || 'null');
       const token = storedUser?.token || localStorage.getItem('mg_token');
       const deletedSet = getDeletedSaleIds();
+      const sentRequestSet = getSentRequestIds();
 
       let ordersQueue = [];
       try {
@@ -362,18 +396,33 @@ export const SaleProvider = ({ children }) => {
 
       if (Array.isArray(ordersQueue) && ordersQueue.length > 0) {
         for (const entry of ordersQueue) {
+          const reqId = String(
+            entry.clientRequestId ||
+              entry.payload?.clientRequestId ||
+              entry.localId ||
+              entry.displaySale?._id ||
+              ''
+          );
           const lid = String(entry.localId || '');
           const did = String(entry.displaySale?._id || entry.displaySale?.id || '');
-          const dedupKey = lid || did || JSON.stringify(entry.payload || {});
+          const dedupKey = reqId || lid || did || JSON.stringify(entry.payload || {});
 
-          if (seenQueueKeys.has(dedupKey)) {
+          if (seenQueueKeys.has(dedupKey) || (reqId && sentRequestSet.has(reqId))) {
             remainingOrders = remainingOrders.filter((item) => item !== entry);
+            try {
+              localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remainingOrders));
+            } catch {}
+            refreshPendingCount();
             continue;
           }
           seenQueueKeys.add(dedupKey);
 
           if (deletedSet.has(lid) || deletedSet.has(did)) {
             remainingOrders = remainingOrders.filter((item) => item !== entry);
+            try {
+              localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remainingOrders));
+            } catch {}
+            refreshPendingCount();
             continue;
           }
 
@@ -382,6 +431,11 @@ export const SaleProvider = ({ children }) => {
           }
 
           inFlightSaleIdsRef.current.add(dedupKey);
+          const payloadToSend = {
+            ...(entry.payload || {}),
+            clientRequestId: reqId || `REQ-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+          };
+
           try {
             const response = await fetch(`${API_URL}/api/orders`, {
               method: 'POST',
@@ -389,10 +443,13 @@ export const SaleProvider = ({ children }) => {
                 'Content-Type': 'application/json',
                 ...(token ? { Authorization: `Bearer ${token}` } : {})
               },
-              body: JSON.stringify(entry.payload)
+              body: JSON.stringify(payloadToSend)
             });
 
             if (response.ok) {
+              addSentRequestId(payloadToSend.clientRequestId);
+              sentRequestSet.add(payloadToSend.clientRequestId);
+
               remainingOrders = remainingOrders.filter((item) => item !== entry);
               try {
                 localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remainingOrders));
@@ -408,7 +465,8 @@ export const SaleProvider = ({ children }) => {
                   createdOrders.push(
                     normalizeSaleItem({
                       ...savedDoc,
-                      cashSessionId: savedDoc.cashSessionId || entry.payload?.cashSessionId || null,
+                      clientRequestId: savedDoc.clientRequestId || payloadToSend.clientRequestId,
+                      cashSessionId: savedDoc.cashSessionId || payloadToSend.cashSessionId || null,
                       isOfflinePending: false
                     })
                   );
@@ -480,18 +538,28 @@ export const SaleProvider = ({ children }) => {
   }, [fetchSales, mergeSalesWithoutLosingLocal, refreshPendingCount]);
 
   useEffect(() => {
+    onlineHandlerRef.current = () => {
+      if (navigator.onLine) {
+        fetchSales();
+        syncOfflineSales();
+      }
+    };
+  }, [fetchSales, syncOfflineSales]);
+
+  useEffect(() => {
     if (navigator.onLine) {
       fetchSales();
       syncOfflineSales();
     }
 
-    const handleOnline = () => {
-      fetchSales();
-      syncOfflineSales();
+    const onOnline = () => {
+      if (onlineHandlerRef.current) {
+        onlineHandlerRef.current();
+      }
     };
 
-    window.addEventListener('online', handleOnline);
-    return () => window.removeEventListener('online', handleOnline);
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
   }, [fetchSales, syncOfflineSales]);
 
   const toggleCashDiscount = () => {
@@ -628,10 +696,12 @@ export const SaleProvider = ({ children }) => {
     const totalFinal =
       parseFloat(saleData.total) > 0 ? parseFloat(saleData.total) : subtotal - discountAmount;
     const nowIso = new Date().toISOString();
+    const clientRequestId = `REQ-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
     const fallbackSale = normalizeSaleItem({
       _id: `SALE-LOCAL-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       id: `SALE-${Date.now()}`,
+      clientRequestId,
       cashSessionId: activeSessionId,
       sellerId: payload.seller || null,
       createdAt: nowIso,
@@ -663,7 +733,8 @@ export const SaleProvider = ({ children }) => {
       ...currentQueue,
       {
         localId: fallbackSale._id,
-        payload: { ...payload, createdAt: nowIso },
+        clientRequestId,
+        payload: { ...payload, clientRequestId, createdAt: nowIso },
         displaySale: fallbackSale
       }
     ];
