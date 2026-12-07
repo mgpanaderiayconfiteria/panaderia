@@ -80,17 +80,20 @@ const matchesServerOrder = (localSale, serverList) => {
   const localMethod = localSale.paymentMethod || 'efectivo';
   const localSession = String(localSale.cashSessionId || '');
   const localTime = new Date(localSale.createdAt || localSale.timestamp || 0).getTime();
+  const localItemsLen = Array.isArray(localSale.items) ? localSale.items.length : null;
 
   return serverList.some((srv) => {
     const srvTotal = parseFloat(srv.total) || 0;
     const srvMethod = srv.paymentMethod || 'efectivo';
     const srvSession = String(srv.cashSessionId || '');
     const srvTime = new Date(srv.createdAt || srv.timestamp || 0).getTime();
+    const srvItemsLen = Array.isArray(srv.items) ? srv.items.length : null;
 
     if (Math.abs(srvTotal - localTotal) > 0.01) return false;
     if (srvMethod !== localMethod) return false;
     if (localSession && srvSession && localSession !== srvSession) return false;
-    if (localTime > 0 && srvTime > 0 && Math.abs(srvTime - localTime) > 20000) return false;
+    if (localItemsLen !== null && srvItemsLen !== null && localItemsLen !== srvItemsLen) return false;
+    if (localTime > 0 && srvTime > 0 && Math.abs(srvTime - localTime) > 10000) return false;
     return true;
   });
 };
@@ -353,7 +356,7 @@ export const SaleProvider = ({ children }) => {
       }
 
       const seenQueueKeys = new Set();
-      const remainingOrders = [];
+      let remainingOrders = Array.isArray(ordersQueue) ? [...ordersQueue] : [];
       const syncedLocalIds = new Set();
       const createdOrders = [];
 
@@ -363,12 +366,18 @@ export const SaleProvider = ({ children }) => {
           const did = String(entry.displaySale?._id || entry.displaySale?.id || '');
           const dedupKey = lid || did || JSON.stringify(entry.payload || {});
 
-          if (seenQueueKeys.has(dedupKey)) continue;
+          if (seenQueueKeys.has(dedupKey)) {
+            remainingOrders = remainingOrders.filter((item) => item !== entry);
+            continue;
+          }
           seenQueueKeys.add(dedupKey);
 
-          if (deletedSet.has(lid) || deletedSet.has(did)) continue;
+          if (deletedSet.has(lid) || deletedSet.has(did)) {
+            remainingOrders = remainingOrders.filter((item) => item !== entry);
+            continue;
+          }
+
           if (inFlightSaleIdsRef.current.has(dedupKey)) {
-            remainingOrders.push(entry);
             continue;
           }
 
@@ -384,8 +393,15 @@ export const SaleProvider = ({ children }) => {
             });
 
             if (response.ok) {
+              remainingOrders = remainingOrders.filter((item) => item !== entry);
+              try {
+                localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remainingOrders));
+              } catch {}
+              refreshPendingCount();
+
               if (lid) syncedLocalIds.add(lid);
               if (did) syncedLocalIds.add(did);
+
               try {
                 const savedDoc = await response.json();
                 if (savedDoc && (savedDoc._id || savedDoc.id)) {
@@ -398,11 +414,9 @@ export const SaleProvider = ({ children }) => {
                   );
                 }
               } catch {}
-            } else {
-              remainingOrders.push(entry);
             }
           } catch {
-            remainingOrders.push(entry);
+            // Se mantiene en remainingOrders para reintentar luego
           } finally {
             inFlightSaleIdsRef.current.delete(dedupKey);
           }
@@ -420,7 +434,7 @@ export const SaleProvider = ({ children }) => {
         shiftsQueue = [];
       }
 
-      const remainingShifts = [];
+      let remainingShifts = Array.isArray(shiftsQueue) ? [...shiftsQueue] : [];
       if (Array.isArray(shiftsQueue) && shiftsQueue.length > 0) {
         for (const shiftEntry of shiftsQueue) {
           try {
@@ -432,11 +446,15 @@ export const SaleProvider = ({ children }) => {
               },
               body: JSON.stringify(shiftEntry.payload)
             });
-            if (!res.ok) {
-              remainingShifts.push(shiftEntry);
+            if (res.ok) {
+              remainingShifts = remainingShifts.filter((item) => item !== shiftEntry);
+              try {
+                localStorage.setItem(OFFLINE_SHIFTS_KEY, JSON.stringify(remainingShifts));
+              } catch {}
+              refreshPendingCount();
             }
           } catch {
-            remainingShifts.push(shiftEntry);
+            // Se mantiene en remainingShifts
           }
         }
 

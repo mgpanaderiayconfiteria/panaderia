@@ -1,31 +1,19 @@
-import React, { useEffect, useContext } from 'react';
-import { SaleContext } from '../context/SaleContext';
+import React, { useEffect } from 'react';
 
 const UpdateAndOfflineBanner = () => {
-  const { pendingOfflineCount, isSyncing, syncOfflineSales } = useContext(SaleContext);
-
   useEffect(() => {
-    // Mantiene la búsqueda de nuevas versiones en segundo plano sin mostrar cartel flotante
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.ready.then((registration) => {
-        setInterval(() => {
-          registration.update().catch(() => {});
-        }, 15 * 60 * 1000);
-      });
+      navigator.serviceWorker.ready
+        .then((registration) => {
+          const intervalId = setInterval(() => {
+            registration.update().catch(() => {});
+          }, 15 * 60 * 1000);
+          return () => clearInterval(intervalId);
+        })
+        .catch(() => {});
     }
+  }, []);
 
-    // Reintenta sincronizar automáticamente al recuperar señal
-    const handleOnline = () => {
-      if (pendingOfflineCount > 0 || isSyncing) {
-        syncOfflineSales();
-      }
-    };
-
-    window.addEventListener('online', handleOnline);
-    return () => window.removeEventListener('online', handleOnline);
-  }, [pendingOfflineCount, isSyncing, syncOfflineSales]);
-
-  // No renderiza carteles flotantes sobre la pantalla para no tapar los botones de compra
   return null;
 };
 
