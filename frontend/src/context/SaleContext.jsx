@@ -69,6 +69,32 @@ const normalizeSaleItem = (sale) => {
   };
 };
 
+const isLocalTemporarySale = (sale) => {
+  const id = String(sale?._id || sale?.id || '');
+  return id.startsWith('SALE-LOCAL-') || id.startsWith('SALE-');
+};
+
+const matchesServerOrder = (localSale, serverList) => {
+  if (!localSale || !Array.isArray(serverList) || serverList.length === 0) return false;
+  const localTotal = parseFloat(localSale.total) || 0;
+  const localMethod = localSale.paymentMethod || 'efectivo';
+  const localSession = String(localSale.cashSessionId || '');
+  const localTime = new Date(localSale.createdAt || localSale.timestamp || 0).getTime();
+
+  return serverList.some((srv) => {
+    const srvTotal = parseFloat(srv.total) || 0;
+    const srvMethod = srv.paymentMethod || 'efectivo';
+    const srvSession = String(srv.cashSessionId || '');
+    const srvTime = new Date(srv.createdAt || srv.timestamp || 0).getTime();
+
+    if (Math.abs(srvTotal - localTotal) > 0.01) return false;
+    if (srvMethod !== localMethod) return false;
+    if (localSession && srvSession && localSession !== srvSession) return false;
+    if (localTime > 0 && srvTime > 0 && Math.abs(srvTime - localTime) > 20000) return false;
+    return true;
+  });
+};
+
 const saleBelongsToActiveTurn = (sale, session, activeUserKey) => {
   if (!session || session.status !== 'open' || !sale) return false;
   if (sale.status === 'cancelled') return false;
@@ -208,7 +234,9 @@ export const SaleProvider = ({ children }) => {
       .filter((item) => {
         const lid = String(item.localId || '');
         const did = String(item.displaySale?._id || item.displaySale?.id || '');
-        return !deletedSet.has(lid) && !deletedSet.has(did);
+        if (deletedSet.has(lid) || deletedSet.has(did)) return false;
+        const normalizedPending = normalizeSaleItem(item.displaySale);
+        return normalizedPending && !matchesServerOrder(normalizedPending, cleanServerList);
       })
       .map((item) =>
         normalizeSaleItem({
@@ -226,15 +254,20 @@ export const SaleProvider = ({ children }) => {
       .filter((s) => {
         const id = String(s._id || s.id || '');
         if (!id || deletedSet.has(id) || s.status === 'cancelled') return false;
+        if (serverIds.has(id)) return false;
         const isPendingInQueue = pendingDisplaySales.some((p) => String(p._id || p.id) === id);
         if (isPendingInQueue) return false;
-        return id.startsWith('SALE-LOCAL-') || id.startsWith('SALE-') || !serverIds.has(id);
+        const normalizedLocal = normalizeSaleItem(s);
+        if (isLocalTemporarySale(normalizedLocal) && matchesServerOrder(normalizedLocal, cleanServerList)) {
+          return false;
+        }
+        return isLocalTemporarySale(normalizedLocal);
       })
       .map(normalizeSaleItem)
       .filter(Boolean);
 
     const mapById = new Map();
-    [...pendingDisplaySales, ...localOnlySales, ...cleanServerList].forEach((sale, idx) => {
+    [...cleanServerList, ...pendingDisplaySales, ...localOnlySales].forEach((sale, idx) => {
       const key = String(sale._id || sale.id || `temp-${idx}`);
       if (!deletedSet.has(key) && !mapById.has(key)) {
         mapById.set(key, sale);
@@ -315,6 +348,7 @@ export const SaleProvider = ({ children }) => {
 
     const remainingOrders = [];
     const syncedLocalIds = new Set();
+    const createdOrders = [];
 
     if (Array.isArray(ordersQueue) && ordersQueue.length > 0) {
       for (const entry of ordersQueue) {
@@ -335,7 +369,20 @@ export const SaleProvider = ({ children }) => {
           });
 
           if (response.ok) {
-            syncedLocalIds.add(entry.localId);
+            if (lid) syncedLocalIds.add(lid);
+            if (did) syncedLocalIds.add(did);
+            try {
+              const savedDoc = await response.json();
+              if (savedDoc && (savedDoc._id || savedDoc.id)) {
+                createdOrders.push(
+                  normalizeSaleItem({
+                    ...savedDoc,
+                    cashSessionId: savedDoc.cashSessionId || entry.payload?.cashSessionId || null,
+                    isOfflinePending: false
+                  })
+                );
+              }
+            } catch {}
           } else {
             remainingOrders.push(entry);
           }
@@ -343,7 +390,10 @@ export const SaleProvider = ({ children }) => {
           remainingOrders.push(entry);
         }
       }
-      localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remainingOrders));
+
+      try {
+        localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remainingOrders));
+      } catch {}
     }
 
     let shiftsQueue = [];
@@ -372,23 +422,24 @@ export const SaleProvider = ({ children }) => {
           remainingShifts.push(shiftEntry);
         }
       }
-      localStorage.setItem(OFFLINE_SHIFTS_KEY, JSON.stringify(remainingShifts));
+
+      try {
+        localStorage.setItem(OFFLINE_SHIFTS_KEY, JSON.stringify(remainingShifts));
+      } catch {}
     }
 
     refreshPendingCount();
 
-    if (syncedLocalIds.size > 0) {
-      setSales((prev) =>
-        prev.map((s) => {
-          const id = s._id || s.id;
-          return syncedLocalIds.has(id) ? { ...s, isOfflinePending: false } : s;
-        })
-      );
+    if (syncedLocalIds.size > 0 || createdOrders.length > 0) {
+      setSales((prev) => {
+        const withoutLocalCopies = prev.filter((s) => !syncedLocalIds.has(String(s._id || s.id || '')));
+        return mergeSalesWithoutLosingLocal(createdOrders, withoutLocalCopies);
+      });
     }
 
     await fetchSales();
     setIsSyncing(false);
-  }, [fetchSales, refreshPendingCount]);
+  }, [fetchSales, mergeSalesWithoutLosingLocal, refreshPendingCount]);
 
   useEffect(() => {
     if (navigator.onLine) {
@@ -641,7 +692,14 @@ export const SaleProvider = ({ children }) => {
           paymentMethod: createdOrder.paymentMethod || paymentMethodClean,
           total: parseFloat(createdOrder.total ?? payload.total) || 0
         });
-        setSales((prev) => [formattedOrder, ...prev]);
+        setSales((prev) => {
+          const srvId = String(formattedOrder._id || formattedOrder.id || '');
+          const filtered = prev.filter((s) => {
+            const sid = String(s._id || s.id || '');
+            return sid !== srvId && !matchesServerOrder(s, [formattedOrder]);
+          });
+          return [formattedOrder, ...filtered];
+        });
         return formattedOrder;
       } else {
         throw new Error('Error al registrar orden en backend');
