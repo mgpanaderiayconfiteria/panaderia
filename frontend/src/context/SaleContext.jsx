@@ -22,22 +22,6 @@ const getUserKey = (u) => {
   return String(u._id || u.id || u.email || u.username || u.name || 'anon').trim().toLowerCase();
 };
 
-const extractSellerIdentifiers = (sale) => {
-  if (!sale) return [];
-  const candidates = [
-    sale.sellerId,
-    typeof sale.seller === 'object' && sale.seller !== null ? sale.seller._id : sale.seller,
-    typeof sale.seller === 'object' && sale.seller !== null ? sale.seller.email : null,
-    typeof sale.seller === 'object' && sale.seller !== null ? sale.seller.name : null,
-    sale.employee,
-    sale.sellerName,
-    sale.cashier
-  ];
-  return candidates
-    .filter(Boolean)
-    .map((v) => String(v).trim().toLowerCase());
-};
-
 const getDeletedSaleIds = () => {
   try {
     const raw = localStorage.getItem(DELETED_IDS_KEY);
@@ -140,24 +124,11 @@ const matchesServerOrder = (localSale, serverList) => {
   });
 };
 
-const saleBelongsToActiveTurn = (sale, session, activeUserKey) => {
+const saleBelongsToActiveTurn = (sale, session) => {
   if (!session || session.status !== 'open' || !sale) return false;
   if (sale.status === 'cancelled') return false;
-
-  const sameSession = sale.cashSessionId && String(sale.cashSessionId) === String(session.id);
-  if (!sameSession) return false;
-
-  const saleIds = extractSellerIdentifiers(sale);
-  if (saleIds.length === 0) return true;
-
-  const allowedIds = new Set(
-    [session.userKey, session.openedBy, activeUserKey]
-      .filter(Boolean)
-      .map((v) => String(v).trim().toLowerCase())
-  );
-
-  if (allowedIds.size === 0) return true;
-  return saleIds.some((id) => allowedIds.has(id));
+  if (!sale.cashSessionId) return false;
+  return String(sale.cashSessionId) === String(session.id);
 };
 
 export const SaleProvider = ({ children }) => {
@@ -223,7 +194,7 @@ export const SaleProvider = ({ children }) => {
 
     const openForUser = cashSessions.find(
       (s) => s.status === 'open' && (!s.userKey || s.userKey === activeUserKey)
-    );
+    ) || cashSessions.find((s) => s.status === 'open');
 
     if (openForUser) {
       setCurrentSession(openForUser);
@@ -299,12 +270,16 @@ export const SaleProvider = ({ children }) => {
     const serverIds = new Set(
       cleanServerList.map((s) => String(s._id || s.id || '')).filter(Boolean)
     );
+    const serverRequestIds = new Set(
+      cleanServerList.map((s) => String(s.clientRequestId || '')).filter(Boolean)
+    );
 
     const localOnlySales = currentList
       .filter((s) => {
         const id = String(s._id || s.id || '');
         if (!id || deletedSet.has(id) || s.status === 'cancelled') return false;
         if (serverIds.has(id)) return false;
+        if (s.clientRequestId && serverRequestIds.has(String(s.clientRequestId))) return false;
         const isPendingInQueue = pendingDisplaySales.some((p) => String(p._id || p.id) === id);
         if (isPendingInQueue) return false;
         const normalizedLocal = normalizeSaleItem(s);
@@ -477,7 +452,7 @@ export const SaleProvider = ({ children }) => {
                     normalizeSaleItem({
                       ...savedDoc,
                       clientRequestId: savedDoc.clientRequestId || payloadToSend.clientRequestId,
-                      cashSessionId: savedDoc.cashSessionId || payloadToSend.cashSessionId || null,
+                      cashSessionId: savedDoc.cashSessionId || payloadToSend.cashSessionId || entry.displaySale?.cashSessionId || null,
                       isOfflinePending: false
                     })
                   );
@@ -660,7 +635,7 @@ export const SaleProvider = ({ children }) => {
     const deletedSet = getDeletedSaleIds();
     const sessionSales = sales.filter(
       (s) =>
-        saleBelongsToActiveTurn(s, currentSession, activeUserKey) &&
+        saleBelongsToActiveTurn(s, currentSession) &&
         !deletedSet.has(String(s._id || s.id || ''))
     );
 
@@ -899,7 +874,7 @@ export const SaleProvider = ({ children }) => {
   );
 
   const currentTurnSales = currentSession
-    ? visibleSales.filter((s) => saleBelongsToActiveTurn(s, currentSession, activeUserKey))
+    ? visibleSales.filter((s) => saleBelongsToActiveTurn(s, currentSession))
     : [];
 
   return (
