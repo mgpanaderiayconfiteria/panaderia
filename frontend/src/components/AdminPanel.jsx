@@ -15,9 +15,10 @@ const API_URL = BASE_URL.replace(/\/+$/, '');
 // Función auxiliar para obtener la fecha YYYY-MM-DD ajustada a la hora local argentina con fallback seguro
 const getLocalDateString = (dateInput = new Date()) => {
   const d = new Date(dateInput);
+  if (Number.isNaN(d.getTime())) return '';
   try {
     return d.toLocaleDateString('sv-SE', { timeZone: 'America/Argentina/BuenosAires' });
-  } catch (error) {
+  } catch {
     const year = d.getFullYear();
     const month = String(d.getMonth() + 1).padStart(2, '0');
     const day = String(d.getDate()).padStart(2, '0');
@@ -59,7 +60,7 @@ const AdminPanel = () => {
   };
 
   const handleDeleteSale = async (saleId, e) => {
-    e.stopPropagation(); // Evitar que el clic en anular desplegue/cierre el renglón
+    e.stopPropagation();
     const confirmDelete = window.confirm(
       '¿Estás seguro de eliminar esta venta? El dinero se descontará de la caja y el stock de los productos será restaurado automáticamente.'
     );
@@ -67,12 +68,12 @@ const AdminPanel = () => {
     if (!confirmDelete) return;
 
     const result = await deleteSale(saleId);
-    if (result.success) {
+    if (result?.success) {
       if (expandedSaleId === saleId) setExpandedSaleId(null);
       if (fetchProducts) fetchProducts();
       alert('Venta anulada y stock devuelto exitosamente.');
     } else {
-      alert(`Error al eliminar la venta: ${result.message || 'Intente nuevamente'}`);
+      alert(`Error al eliminar la venta: ${result?.message || 'Intente nuevamente'}`);
     }
   };
 
@@ -115,8 +116,6 @@ const AdminPanel = () => {
       const minutesOfDay = saleDate.getHours() * 60 + saleDate.getMinutes();
       const amount = parseFloat(sale.total) || 0;
 
-      // Turno Mañana: 08:00 (480 min) a 13:30 (810 min)
-      // Turno Tarde: 13:30 (810 min) a 20:00 (1200 min)
       if (minutesOfDay >= 480 && minutesOfDay < 810) {
         morning += amount;
       } else if (minutesOfDay >= 810 && minutesOfDay < 1200) {
@@ -155,8 +154,12 @@ const AdminPanel = () => {
     filteredSales.forEach((sale) => {
       if (Array.isArray(sale.items)) {
         sale.items.forEach((item) => {
-          const prodId = item.productId || item.product || item.id;
-          const qty = parseFloat(item.quantityVal || item.quantity) || 0;
+          const rawProdId = item.product || item.productId || item.id || item.name;
+          const prodId = typeof rawProdId === 'object' && rawProdId !== null
+            ? String(rawProdId._id || rawProdId.id || item.name)
+            : String(rawProdId);
+
+          const qty = parseFloat(item.quantityVal ?? item.quantity) || 0;
 
           let subtotal = 0;
           if (item.subtotal !== undefined && item.subtotal !== null) {
@@ -186,9 +189,10 @@ const AdminPanel = () => {
 
   // CÁLCULO DE RENTABILIDAD CON COSTOS ADAPTATIVOS
   const productsProfitability = useMemo(() => {
-    return products.map((p) => {
-      const prodId = p._id || p.id;
-      const realSales = productSalesMap[prodId] || { qty: 0, revenue: 0, itemsList: [] };
+    return (Array.isArray(products) ? products : []).map((p) => {
+      const prodId = String(p._id || p.id || p.name);
+      const realSales = productSalesMap[prodId] ||
+        productSalesMap[String(p.name || '')] || { qty: 0, revenue: 0, itemsList: [] };
       const unitsSold = realSales.qty;
       const revenue = realSales.revenue;
 
@@ -201,7 +205,7 @@ const AdminPanel = () => {
 
       if (realSales.itemsList && realSales.itemsList.length > 0) {
         realSales.itemsList.forEach((item) => {
-          const q = parseFloat(item.quantityVal || item.quantity) || 0;
+          const q = parseFloat(item.quantityVal ?? item.quantity) || 0;
           const mode = item.mode;
 
           if (mode === 'weight' || p.allowByWeight) {
@@ -466,7 +470,7 @@ const AdminPanel = () => {
               <h2 style={styles.cardTitle}>ALERTAS DE STOCK Y DESPERDICIO</h2>
               <div style={styles.sidebarSection}>
                 {(() => {
-                  const lowStockProducts = products.filter((p) => {
+                  const lowStockProducts = (Array.isArray(products) ? products : []).filter((p) => {
                     if (p.isCombo) return false;
                     if (p.allowByWeight) return (p.stockGrams || p.stock || 0) <= 2000;
                     return (p.stockUnits || p.stock || 0) <= 5;
@@ -684,7 +688,7 @@ const AdminPanel = () => {
                                       }}
                                     >
                                       <span>
-                                        • {i.name} ({i.mode === 'weight' ? `${i.quantityVal || i.quantity}g` : `x${i.quantityVal || i.quantity}`})
+                                        • {i.name} ({i.mode === 'weight' ? `${i.quantityVal ?? i.quantity}g` : `x${i.quantityVal ?? i.quantity}`})
                                       </span>
                                       <strong>
                                         ${(() => {
@@ -692,7 +696,7 @@ const AdminPanel = () => {
                                             return parseFloat(i.subtotal).toFixed(2);
                                           }
 
-                                          const qty = parseFloat(i.quantityVal || i.quantity || 0);
+                                          const qty = parseFloat(i.quantityVal ?? i.quantity ?? 0);
 
                                           if (i.mode === 'weight' || i.mode === 'kg') {
                                             const pricePerKg = parseFloat(i.priceKg || i.price || 0);
