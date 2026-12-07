@@ -92,36 +92,36 @@ const isLocalTemporarySale = (sale) => {
   return id.startsWith('SALE-LOCAL-') || id.startsWith('SALE-');
 };
 
-const matchesServerOrder = (localSale, serverList) => {
-  if (!localSale || !Array.isArray(serverList) || serverList.length === 0) return false;
+const isSameEquivalentSale = (a, b, maxDiffMs = 20000) => {
+  if (!a || !b) return false;
 
-  if (localSale.clientRequestId) {
-    const reqMatch = serverList.some(
-      (srv) => srv.clientRequestId && String(srv.clientRequestId) === String(localSale.clientRequestId)
-    );
-    if (reqMatch) return true;
+  if (a.clientRequestId && b.clientRequestId && String(a.clientRequestId) === String(b.clientRequestId)) {
+    return true;
   }
 
-  const localTotal = parseFloat(localSale.total) || 0;
-  const localMethod = localSale.paymentMethod || 'efectivo';
-  const localSession = String(localSale.cashSessionId || '');
-  const localTime = new Date(localSale.createdAt || localSale.timestamp || 0).getTime();
-  const localItemsLen = Array.isArray(localSale.items) ? localSale.items.length : null;
+  const totalA = parseFloat(a.total) || 0;
+  const totalB = parseFloat(b.total) || 0;
+  const methodA = a.paymentMethod || 'efectivo';
+  const methodB = b.paymentMethod || 'efectivo';
+  const sessA = String(a.cashSessionId || '');
+  const sessB = String(b.cashSessionId || '');
+  const timeA = new Date(a.createdAt || a.timestamp || 0).getTime();
+  const timeB = new Date(b.createdAt || b.timestamp || 0).getTime();
+  const itemsLenA = Array.isArray(a.items) ? a.items.length : null;
+  const itemsLenB = Array.isArray(b.items) ? b.items.length : null;
 
-  return serverList.some((srv) => {
-    const srvTotal = parseFloat(srv.total) || 0;
-    const srvMethod = srv.paymentMethod || 'efectivo';
-    const srvSession = String(srv.cashSessionId || '');
-    const srvTime = new Date(srv.createdAt || srv.timestamp || 0).getTime();
-    const srvItemsLen = Array.isArray(srv.items) ? srv.items.length : null;
+  if (Math.abs(totalA - totalB) > 0.01) return false;
+  if (methodA !== methodB) return false;
+  if (sessA && sessB && sessA !== sessB) return false;
+  if (itemsLenA !== null && itemsLenB !== null && itemsLenA !== itemsLenB) return false;
+  if (timeA > 0 && timeB > 0 && Math.abs(timeA - timeB) > maxDiffMs) return false;
 
-    if (Math.abs(srvTotal - localTotal) > 0.01) return false;
-    if (srvMethod !== localMethod) return false;
-    if (localSession && srvSession && localSession !== srvSession) return false;
-    if (localItemsLen !== null && srvItemsLen !== null && localItemsLen !== srvItemsLen) return false;
-    if (localTime > 0 && srvTime > 0 && Math.abs(srvTime - localTime) > 15000) return false;
-    return true;
-  });
+  return true;
+};
+
+const matchesServerOrder = (localSale, serverList) => {
+  if (!localSale || !Array.isArray(serverList) || serverList.length === 0) return false;
+  return serverList.some((srv) => isSameEquivalentSale(localSale, srv));
 };
 
 const saleBelongsToActiveTurn = (sale, session) => {
@@ -192,9 +192,9 @@ export const SaleProvider = ({ children }) => {
       return;
     }
 
-    const openForUser = cashSessions.find(
-      (s) => s.status === 'open' && (!s.userKey || s.userKey === activeUserKey)
-    ) || cashSessions.find((s) => s.status === 'open');
+    const openForUser =
+      cashSessions.find((s) => s.status === 'open' && (!s.userKey || s.userKey === activeUserKey)) ||
+      cashSessions.find((s) => s.status === 'open');
 
     if (openForUser) {
       setCurrentSession(openForUser);
@@ -267,39 +267,47 @@ export const SaleProvider = ({ children }) => {
       )
       .filter(Boolean);
 
-    const serverIds = new Set(
-      cleanServerList.map((s) => String(s._id || s.id || '')).filter(Boolean)
-    );
-    const serverRequestIds = new Set(
-      cleanServerList.map((s) => String(s.clientRequestId || '')).filter(Boolean)
-    );
-
     const localOnlySales = currentList
       .filter((s) => {
         const id = String(s._id || s.id || '');
         if (!id || deletedSet.has(id) || s.status === 'cancelled') return false;
-        if (serverIds.has(id)) return false;
-        if (s.clientRequestId && serverRequestIds.has(String(s.clientRequestId))) return false;
-        const isPendingInQueue = pendingDisplaySales.some((p) => String(p._id || p.id) === id);
-        if (isPendingInQueue) return false;
         const normalizedLocal = normalizeSaleItem(s);
-        if (isLocalTemporarySale(normalizedLocal) && matchesServerOrder(normalizedLocal, cleanServerList)) {
-          return false;
-        }
-        return isLocalTemporarySale(normalizedLocal);
+        if (!isLocalTemporarySale(normalizedLocal)) return false;
+        if (matchesServerOrder(normalizedLocal, cleanServerList)) return false;
+        return true;
       })
       .map(normalizeSaleItem)
       .filter(Boolean);
 
-    const mapById = new Map();
-    [...cleanServerList, ...pendingDisplaySales, ...localOnlySales].forEach((sale, idx) => {
-      const key = String(sale._id || sale.id || `temp-${idx}`);
-      if (!deletedSet.has(key) && !mapById.has(key)) {
-        mapById.set(key, sale);
-      }
-    });
+    const consolidated = [];
+    const seenIds = new Set();
+    const seenReqIds = new Set();
 
-    return Array.from(mapById.values());
+    const addUniqueSale = (sale) => {
+      if (!sale) return;
+      const id = String(sale._id || sale.id || '');
+      const reqId = sale.clientRequestId ? String(sale.clientRequestId) : '';
+
+      if (id && deletedSet.has(id)) return;
+      if (id && seenIds.has(id)) return;
+      if (reqId && seenReqIds.has(reqId)) return;
+
+      const alreadyEquivalent = consolidated.some((existing) => isSameEquivalentSale(existing, sale));
+      if (alreadyEquivalent) return;
+
+      if (id) seenIds.add(id);
+      if (reqId) seenReqIds.add(reqId);
+      consolidated.push(sale);
+    };
+
+    // Prioridad 1: órdenes confirmadas del servidor
+    cleanServerList.forEach(addUniqueSale);
+    // Prioridad 2: ventas pendientes en cola offline que aún no están en servidor
+    pendingDisplaySales.forEach(addUniqueSale);
+    // Prioridad 3: temporales locales que aún no tienen equivalente en servidor ni cola
+    localOnlySales.forEach(addUniqueSale);
+
+    return consolidated;
   }, []);
 
   const fetchSales = useCallback(async () => {
@@ -378,6 +386,7 @@ export const SaleProvider = ({ children }) => {
       const seenQueueKeys = new Set();
       let remainingOrders = Array.isArray(ordersQueue) ? [...ordersQueue] : [];
       const syncedLocalIds = new Set();
+      const syncedReqIds = new Set();
       const createdOrders = [];
 
       if (Array.isArray(ordersQueue) && ordersQueue.length > 0) {
@@ -435,6 +444,7 @@ export const SaleProvider = ({ children }) => {
             if (response.ok) {
               addSentRequestId(payloadToSend.clientRequestId);
               sentRequestSet.add(payloadToSend.clientRequestId);
+              syncedReqIds.add(payloadToSend.clientRequestId);
 
               remainingOrders = remainingOrders.filter((item) => item !== entry);
               try {
@@ -452,7 +462,11 @@ export const SaleProvider = ({ children }) => {
                     normalizeSaleItem({
                       ...savedDoc,
                       clientRequestId: savedDoc.clientRequestId || payloadToSend.clientRequestId,
-                      cashSessionId: savedDoc.cashSessionId || payloadToSend.cashSessionId || entry.displaySale?.cashSessionId || null,
+                      cashSessionId:
+                        savedDoc.cashSessionId ||
+                        payloadToSend.cashSessionId ||
+                        entry.displaySale?.cashSessionId ||
+                        null,
                       isOfflinePending: false
                     })
                   );
@@ -519,7 +533,11 @@ export const SaleProvider = ({ children }) => {
 
       if (syncedLocalIds.size > 0 || createdOrders.length > 0) {
         setSales((prev) => {
-          const withoutLocalCopies = prev.filter((s) => !syncedLocalIds.has(String(s._id || s.id || '')));
+          const withoutLocalCopies = prev.filter((s) => {
+            const sid = String(s._id || s.id || '');
+            const sreq = s.clientRequestId ? String(s.clientRequestId) : '';
+            return !syncedLocalIds.has(sid) && (!sreq || !syncedReqIds.has(sreq));
+          });
           return mergeSalesWithoutLosingLocal(createdOrders, withoutLocalCopies);
         });
       }
@@ -737,7 +755,7 @@ export const SaleProvider = ({ children }) => {
       localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(updatedQueue));
     } catch {}
     refreshPendingCount();
-    setSales((prev) => [fallbackSale, ...prev]);
+    setSales((prev) => mergeSalesWithoutLosingLocal([], [fallbackSale, ...prev]));
 
     return fallbackSale;
   };
@@ -795,14 +813,7 @@ export const SaleProvider = ({ children }) => {
           paymentMethod: createdOrder.paymentMethod || paymentMethodClean,
           total: parseFloat(createdOrder.total ?? payload.total) || 0
         });
-        setSales((prev) => {
-          const srvId = String(formattedOrder._id || formattedOrder.id || '');
-          const filtered = prev.filter((s) => {
-            const sid = String(s._id || s.id || '');
-            return sid !== srvId && !matchesServerOrder(s, [formattedOrder]);
-          });
-          return [formattedOrder, ...filtered];
-        });
+        setSales((prev) => mergeSalesWithoutLosingLocal([formattedOrder], prev));
         return formattedOrder;
       } else {
         throw new Error('Error al registrar orden en backend');
